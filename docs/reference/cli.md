@@ -24,11 +24,11 @@ oiax [flags]
 ### Options
 
 ```
-      --config string       path to the PromotionGraph configuration file (default ".oiax.yaml")
-      --config-ref string   ref to read configuration from via 'git show' (default: the repository default branch for plan/reconcile, the working-tree file for validate/graph)
-  -h, --help                help for oiax
-  -o, --output string       output format: text or json (default "text")
-      --version             print version information and exit
+      --config string          path to the PromotionGraph configuration file (default ".oiax.yaml")
+      --config-ref string      ref to read configuration from via 'git show' (default: the repository default branch for plan/reconcile, the working-tree file for validate/graph)
+  -h, --help[=true|false]      help for oiax
+  -o, --output string          output format: text or json (default "text")
+      --version[=true|false]   print version information and exit
 ```
 
 ### SEE ALSO
@@ -54,7 +54,7 @@ See each sub-command's help for details on how to use the generated script.
 ### Options
 
 ```
-  -h, --help   help for completion
+  -h, --help[=true|false]   help for completion
 ```
 
 ### Options inherited from parent commands
@@ -108,8 +108,8 @@ oiax completion bash
 ### Options
 
 ```
-  -h, --help              help for bash
-      --no-descriptions   disable completion descriptions
+  -h, --help[=true|false]              help for bash
+      --no-descriptions[=true|false]   disable completion descriptions
 ```
 
 ### Options inherited from parent commands
@@ -150,8 +150,8 @@ oiax completion fish [flags]
 ### Options
 
 ```
-  -h, --help              help for fish
-      --no-descriptions   disable completion descriptions
+  -h, --help[=true|false]              help for fish
+      --no-descriptions[=true|false]   disable completion descriptions
 ```
 
 ### Options inherited from parent commands
@@ -189,8 +189,8 @@ oiax completion powershell [flags]
 ### Options
 
 ```
-  -h, --help              help for powershell
-      --no-descriptions   disable completion descriptions
+  -h, --help[=true|false]              help for powershell
+      --no-descriptions[=true|false]   disable completion descriptions
 ```
 
 ### Options inherited from parent commands
@@ -242,8 +242,8 @@ oiax completion zsh [flags]
 ### Options
 
 ```
-  -h, --help              help for zsh
-      --no-descriptions   disable completion descriptions
+  -h, --help[=true|false]              help for zsh
+      --no-descriptions[=true|false]   disable completion descriptions
 ```
 
 ### Options inherited from parent commands
@@ -276,7 +276,7 @@ oiax graph [flags]
 ### Options
 
 ```
-  -h, --help   help for graph
+  -h, --help[=true|false]   help for graph
 ```
 
 ### Options inherited from parent commands
@@ -311,7 +311,7 @@ oiax notifications [flags]
 ### Options
 
 ```
-  -h, --help   help for notifications
+  -h, --help[=true|false]   help for notifications
 ```
 
 ### Options inherited from parent commands
@@ -383,7 +383,7 @@ oiax notifications reset [flags]
 
 ```
       --accept-revision string   the configuration commit to accept; must equal the commit --config-ref resolves to
-  -h, --help                     help for reset
+  -h, --help[=true|false]        help for reset
 ```
 
 ### Options inherited from parent commands
@@ -436,8 +436,8 @@ oiax plan [flags]
 ### Options
 
 ```
-      --detailed-exitcode   exit 2 for applyable changes, 3 for a report-only divergence
-  -h, --help                help for plan
+      --detailed-exitcode[=true|false]   exit 2 for applyable changes, 3 for a report-only divergence
+  -h, --help[=true|false]                help for plan
 ```
 
 ### Options inherited from parent commands
@@ -485,7 +485,7 @@ oiax reconcile [flags]
 ### Options
 
 ```
-  -h, --help   help for reconcile
+  -h, --help[=true|false]   help for reconcile
 ```
 
 ### Options inherited from parent commands
@@ -520,7 +520,7 @@ oiax validate [flags]
 ### Options
 
 ```
-  -h, --help   help for validate
+  -h, --help[=true|false]   help for validate
 ```
 
 ### Options inherited from parent commands
@@ -546,7 +546,7 @@ oiax version [flags]
 ### Options
 
 ```
-  -h, --help   help for version
+  -h, --help[=true|false]   help for version
 ```
 
 ### Options inherited from parent commands
