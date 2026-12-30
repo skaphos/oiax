@@ -129,3 +129,9 @@ Significant, hard-to-reverse decisions get an ADR under `docs/adr/`
 
 User-visible behavior changes update user-facing docs in the same PR;
 architectural changes update `docs/architecture.md` or add an ADR.
+
+Release-impacting changes must follow the [version-skew and migration
+review](RELEASE.md#version-skew-and-migration-review) policy. Use a `migrate:`
+summary when an operator must take action. For breaking changes, add a
+`BREAKING CHANGE:` footer with the affected versions and surfaces, ordered
+migration and verification steps, and rollback or recovery guidance.
