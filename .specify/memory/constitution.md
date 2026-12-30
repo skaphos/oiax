@@ -19,9 +19,10 @@ SCOPED DERIVATION — Principle IV remains scoped to Oiax's Git and forge substr
 Oiax has no Kubernetes dependency. This amendment does not change that derivation.
 
 Dependent artifacts — AGENTS.md, CONTRIBUTING.md, RELEASE.md,
-docs/reference/version-skew.md, and ADR 0023 carry the operational policy. Plan
-reviews MUST apply this section alongside the existing Principle XII gate, including
-when using plans based on constitution v2.0.0.
+docs/reference/version-skew.md, ADR 0023, and `.specify/templates/plan-template.md`
+carry the operational policy for constitution v2.1.0. Plan reviews MUST apply
+this section alongside the existing Principle XII gate and the adjacent-minor
+check. Earlier plans MUST be reviewed against the same gates.
 
 Follow-up TODOs — known compliance gaps in this repository, recorded here rather
 than weakening the principles they violate. Each needs its own change:
