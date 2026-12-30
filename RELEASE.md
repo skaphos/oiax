@@ -50,6 +50,45 @@ Consumers must opt into v2 by changing their Action ref, or pin both their
 Azure template and binary to v2.0.0. See
 [Upgrading to v2](docs/guides/upgrading-v2.md).
 
+## Version skew and migration review
+
+Each release supports the immediately previous minor release as well as its
+own line. The window stays fixed for patch releases. A major release also
+supports the last minor of the preceding major. See the [version-skew
+reference](docs/reference/version-skew.md) and [ADR
+0023](docs/adr/0023-one-minor-version-skew.md) for the compatibility model.
+
+The release reviewer records the following checklist on the release PR. Every
+applicable item must pass.
+
+1. Test the candidate against the latest patch of the previous minor. For a
+   patch release, also test its same-line predecessor. Run both versions
+   against one pinned common configuration in both orders and confirm core
+   branch promotion and backflow during the rolling upgrade. Record exact
+   versions and results on the release PR.
+2. Unknown configuration keys and unsafe state fail strictly. Additive JSON
+   plans remain accepted. The run produces no incompatible writes.
+3. Disable notifications and drain in-flight runs before mixing versions.
+   Re-enable them only with one active compatible binary version per graph.
+   Never rewrite notification-ledger history.
+4. For an opt-in feature, an option recognized by both versions as safe to
+   skip may be omitted with a warning. An unsupported or unknown option must
+   fail strictly. Show existing core work continuing on supported
+   configuration. Roll out readers first and defer incompatible configuration
+   and writes until every participant is ready. Test an incompatible opt-in,
+   rollback to the named last safe rollback point, and forward-only recovery.
+5. Apply this step when the release contains a breaking change. The notice
+   names affected versions, branches, and surfaces, shows old and new behavior
+   with before and after examples, and states the deprecation window. Narrowing
+   the support window is a breaking change. Removals and other breaks are
+   major-only and follow the deprecation window. Give concrete ordered
+   migration, verification, rollback, and forward-recovery steps. Name the
+   last safe rollback point. Put the operator summary in a `migrate:` commit
+   and full detail in a `BREAKING CHANGE:` footer.
+6. Verify that release-please generated notes include any migration or
+   breaking-change details before publication. Any failed or missing item
+   blocks release. The review stays manual even when checks are automated.
+
 ## Publishing to the GitHub Marketplace
 
 Listing the Action on the [GitHub Marketplace](https://github.com/marketplace)

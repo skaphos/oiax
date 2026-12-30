@@ -68,4 +68,8 @@ tools (ADR 0016).
 
 Releases are cut by automation (release-please, see `RELEASE.md`). Do
 not hand-edit `CHANGELOG.md`, `.release-please-manifest.json`, or
-`release-please-config.json`, and do not push tags.
+`release-please-config.json`, and do not push tags. Release-impacting design
+plans and reviews must follow [the version-skew and migration
+review](RELEASE.md#version-skew-and-migration-review), state support for the
+immediately previous minor, and record compatibility evidence before release
+review.

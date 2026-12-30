@@ -4,7 +4,15 @@
 optional managed-request notifications for Teams Workflows, Slack, and generic
 HTTPS webhooks. It also makes Linux the supported platform for production
 automation. That support-policy reduction is the breaking change recorded in
-[ADR 0016](../adr/0016-linux-automation-support.md).
+[ADR 0016](../adr/0016-linux-automation-support.md). For mixed-version rollout
+guarantees and exact-pin sequencing, see the
+[version-skew policy](../reference/version-skew.md).
+
+The floating `@v1` to `@v2` examples below document the original v2.0 launch.
+Current operators must use exact pins and move through adjacent lines in order.
+The current sequence is `v1.3.x` to `v2.0.x` to `v2.1.x` to `v2.2.x`. Follow
+the version-skew guide at every hop. A direct jump past that window and a direct
+downgrade across it are unsupported.
 
 ## 1. Check the runner and keep the existing graph
 
@@ -24,7 +32,8 @@ notification I/O occurs.
 
 ### GitHub Action
 
-Change `uses: skaphos/oiax@v1` to `uses: skaphos/oiax@v2`:
+For the original v2.0 launch, the change was `uses: skaphos/oiax@v1` to
+`uses: skaphos/oiax@v2`:
 
 ```yaml
 - uses: actions/checkout@v7
@@ -142,9 +151,9 @@ oiax: .oiax.yaml at ref origin/main: parse configuration: yaml: unmarshal errors
 Only the default branch can reconcile, so the whole graph stalls. Upgrade in two
 phases instead:
 
-1. **Land only the wrapper bump** (`skaphos/oiax@v1` → `@v2`) and let promotion
-   and backflow carry it to every graph branch. Confirm it arrived on each one,
-   for example:
+1. **Land only the wrapper bump.** At the original v2.0 launch this was
+   `skaphos/oiax@v1` to `@v2`. Let promotion and backflow carry it to every
+   graph branch. Confirm it arrived on each one, for example:
 
    ```sh
    git fetch origin
@@ -170,11 +179,15 @@ last line.
 
 ## If you need to return to v1
 
-If you have not added notification policy, restore your prior Action ref or
-both prior Azure version pins. If you have added it, remove
-`spec.notifications` from the pinned configuration consumed by v1 jobs before
-downgrading. Do not delete or rewind the notification notes ledger. Leaving
-that ledger intact is not a promise of duplicate-free replay after a downgrade;
-review [delivery recovery](notifications.md#delivery-and-recovery) before
-re-enabling notifications. Pinning an older release does not create a new
-maintenance commitment for that release line.
+This section describes rollback during the original `v1.3.x` to `v2.0.x`
+launch. Current operators must step backward through adjacent exact pins under
+the [version-skew rollback procedure](../reference/version-skew.md#rollback-and-forward-recovery).
+
+Before returning to v1, remove `spec.notifications` from the pinned
+configuration consumed by v1 jobs and drain older runs. Restore exact wrapper
+and binary pins only after the shared configuration is readable by v1. Do not
+delete or rewind the notification notes ledger. Leaving that ledger intact is
+not a promise of duplicate-free replay after a downgrade. Review
+[delivery recovery](notifications.md#delivery-and-recovery) before re-enabling
+notifications. Pinning an older release does not create a new maintenance
+commitment for that release line.
