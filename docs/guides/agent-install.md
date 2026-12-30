@@ -73,7 +73,8 @@ gh auth status                           # gh CLI authenticated (you'll use it t
   local machine may not.
 - If you will run the CLI locally to validate (recommended), you need the
   binary. Prefer a released binary for production; to build the current
-  source, use **Go 1.27+**:
+  source, use **Go 1.27.5+** (published releases may declare an earlier
+  patch version):
   ```bash
   go install github.com/skaphos/oiax/v2/cmd/oiax@latest
   oiax version

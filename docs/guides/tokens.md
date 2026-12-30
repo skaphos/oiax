@@ -95,7 +95,7 @@ jobs:
   reconcile:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/create-github-app-token@v3.2.0
+      - uses: actions/create-github-app-token@v3.5.0
         id: app-token
         with:
           client-id: ${{ vars.OIAX_APP_CLIENT_ID }}

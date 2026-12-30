@@ -44,7 +44,7 @@ The `v2` tag follows published 2.x releases. Its manifest selects the matching
 binary automatically; remove an old `version: v1.x.y` override or replace it
 with an exact 2.x version. `@v1` stays on the 1.x line and cannot run a 2.x
 binary via the `version` input. For an exact wrapper-and-binary pin, use
-`skaphos/oiax@v2.0.0` and omit `version`. See the
+`skaphos/oiax@v2.X.Y` and omit `version`. See the
 [Action guide](github-action.md) for the complete workflow.
 
 ### Azure Pipelines
@@ -58,7 +58,7 @@ resources:
     - repository: oiax
       type: github
       name: skaphos/oiax
-      ref: refs/tags/v2.0.0
+      ref: refs/tags/v2.X.Y
       endpoint: <github-service-connection>
 
 pool:
@@ -70,7 +70,7 @@ steps:
     persistCredentials: true
   - template: templates/azure-pipelines/oiax.yml@oiax
     parameters:
-      version: v2.0.0
+      version: v2.X.Y
       mode: plan
       githubToken: $(OIAX_GITHUB_TOKEN)
 ```
@@ -82,10 +82,10 @@ is insufficient. See the [Azure guide](azure-pipelines.md) for full pipelines.
 
 ### Standalone CLI
 
-Install the matching archive from the v2.0.0 release and verify it against that
-release's `checksums.txt`. Confirm `oiax version` reports `2.0.0` before adding
-notification policy. Production jobs must use the Linux archive for their
-architecture.
+Install a matching archive from a published `v2.X.Y` release and verify it
+against that release's `checksums.txt`. Confirm `oiax version` reports the
+selected release before adding notification policy. Production jobs must use
+the Linux archive for their architecture.
 
 Do not reach for `go install` to get 2.0.0. That release was published while
 the module path still lacked its major-version suffix, so the proxy ignores
