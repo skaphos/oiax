@@ -63,7 +63,17 @@ unmanaged or backflow requests and would never edit them.
 
 ### Change origin and landing proof
 
-For each unpromoted commit, provider lookup would produce candidates only.
+Evaluation would first prove the full effective change set between the exact
+observed base and head, including the prospective merge result before merge when
+the provider can supply or prove it. A provider that cannot prove that result
+would be unsupported. Every changed path and hunk would require contributor
+evidence. Evaluation would never prune this set using the editable managed-request
+`sourceHead`, a promotion baseline, or the ordinary content-equivalence ladder.
+Those mechanisms answer promotion divergence, not review attribution. Missing or
+inconsistent change-set proof would block the result.
+
+For each change-bearing commit in that full set, provider lookup would produce
+candidates only.
 [GitHub commit-associated pull requests](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit)
 and the Azure DevOps
 [pull request query](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-query/get?view=azure-devops-rest-7.1),
@@ -88,15 +98,35 @@ reached. Cycles, incomplete history, ambiguous candidates, unverifiable rewrites
 and direct pushes would fail closed. A person who only merged the request would
 not become an originator on that basis.
 
+Recursion would also follow every upstream managed backflow return. It would
+verify the replayed sequence, any conflict-resolution content, and the original
+downstream landing request for each returned change, then include that request's
+contributors. A backflow marker, cherry-pick trailer, or automation identity
+would identify an intermediary only. It would not replace original contributor
+proof. Unverifiable replay or conflict-resolution attribution would fail closed.
+
 ### Canonical people and eligible approvals
 
 The deployment owner would maintain a trusted directory that maps one person to
 provider-scoped immutable identities. Entries would use GitHub numeric user IDs,
 Azure identity GUIDs, and only aliases whose ownership has been verified. Git
 names and email addresses would be attribution inputs, not canonical identities.
-The same person would count once across aliases. Unknown identities, conflicting
-mappings, or an alias mapped to more than one person would fail evaluation. Bots
-and service identities would be excluded from eligible approvals.
+Author fields and verified aliases could only add people to the exclusion set.
+They could not prove that the set is complete. Every effective change would need
+independent authenticated contributor evidence from a trusted upstream
+attribution control. A commit signature alone, or proof that someone owns an
+alias, would be insufficient. The same person would count once across aliases.
+Unknown identities, conflicting mappings, or an alias mapped to more than one
+person would fail evaluation.
+
+Trusted Oiax intermediary service identities would be authenticated and
+registered separately from human identities, following the managed-request
+provenance boundary in [ADR 0020](0020-managed-request-author-provenance.md).
+Recursion would pass through such an identity without mapping the bot to a
+person. Any content added by Oiax or other automation, including replay conflict
+resolution, would need authenticated evidence for its responsible human
+contributors or would fail closed. Bots and service identities would never be
+eligible approvers.
 
 An eligible approver would have an approval proven current for the exact head,
 would not be an originator, and would have repository write access or direct
@@ -142,19 +172,22 @@ enforcement would be unsupported.
 
 ### Audit evidence
 
-Every attempted evaluation would append an authenticated, tamper-evident,
-write-once record to an external operator-managed audit store. The record would
-bind the request, head, base, policy, inputs, canonical originators, counted
-approvals, group and access qualification, result, predecessor, and writer
-identity. Retention would cover the period approved by the SOX control owner.
+Every result change, including failure and revocation, would append an
+authenticated, tamper-evident, write-once record to an external operator-managed
+audit store. The record would bind the request, head, base, policy, inputs,
+canonical originators, counted approvals, group and access qualification, result,
+predecessor, and writer identity. Retention would cover the period approved by
+the SOX control owner.
 
 Writers would use an ordered sequence with compare-and-set and an idempotency key.
 Concurrent duplicate evaluations would converge on one record. A stale write,
 sequence gap, authentication failure, or unavailable evidence store would
-prevent a passing result. Before success, the request would receive a unique,
-durable receipt reference that resolves to the accepted record. This proposal
-grants no new Git notes authority and does not use `refs/notes/oiax/` for review
-evidence.
+prevent a passing result. Each result change would receive a unique, durable
+on-request receipt that resolves to the accepted record. A failed audit or receipt
+write would leave durable recovery work. Ordered reconciliation would complete
+that write before publishing any later result and would never retain or rely on
+an earlier success. This proposal grants no new Git notes authority and does not
+use `refs/notes/oiax/` for review evidence.
 
 ### Compatibility and rollout
 
@@ -196,8 +229,19 @@ claim of live-provider verification.
 Required cases include all of the following.
 
 - Merge, squash, and rebase landings resolve one unique original contributor set.
+- The exact head and base merged diff is fully attributed even when `sourceHead`
+  or the equivalence ladder would otherwise classify part of it as represented.
 - Ambiguous associated requests, direct pushes, missing history, recursive
   provenance gaps, unknown identities, and conflicting aliases fail closed.
+- Nested promotion and backflow chains reach original downstream landing request
+  contributors, including replay and conflict-resolution content.
+- Self-declared authors, verified aliases, and signatures only add exclusions.
+  Missing authenticated upstream contributor evidence blocks the result.
+- A contributor forging a known person's email on another person's request does
+  not transfer attribution. Authenticated evidence must place the actual
+  contributor in the originator exclusion set or evaluation must block.
+- Authenticated Oiax service identities remain separate from humans. Automation
+  content without verified responsible humans fails, and bots cannot approve.
 - Group rename preserves identity, while deletion, direct-member removal, nested
   membership alone, and unreadable membership fail closed.
 - The configured positive approval count uses distinct canonical humans. Group
@@ -212,7 +256,9 @@ Required cases include all of the following.
   without unique request isolation reject the topology.
 - Unmanaged and backflow requests receive no Oiax success and remain untouched.
 - Concurrent evaluation deduplicates one ordered audit record. Stale writes,
-  audit outage, and missing receipt persistence prevent success.
+  audit outage, and missing receipt persistence prevent success. Every success,
+  failure, and revocation gets a durable request receipt, and recovery orders a
+  failed write before any later result without relying on stale success.
 - Adjacent-minor mixed-version rollout remains disabled until every reader,
   writer, and enforcer supports the contract, and rollback is proven before new
   syntax reaches any older reader.
@@ -221,6 +267,7 @@ Required cases include all of the following.
 
 - [ADR 0011](0011-templatable-request-text.md)
 - [ADR 0015](0015-oiax-owned-notes-namespace.md)
+- [ADR 0020](0020-managed-request-author-provenance.md)
 - [ADR 0023](0023-one-minor-version-skew.md)
 - [GitHub rules for protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 - [Azure DevOps branch policies](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops)
