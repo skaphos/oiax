@@ -47,7 +47,7 @@ inputs:
     default: ""
   version:
     description: >-
-      Exact Oiax release version to download (for example v2.0.0).
+      Exact Oiax release version to download (for example v2.X.Y).
       Defaults to the version recorded by the Action ref, so @v2 follows
       the newest published v2.x.y release.
     required: false

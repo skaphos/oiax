@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/skaphos/oiax/v2/internal/notification"
@@ -123,6 +124,17 @@ func (failTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("https://secret.invalid/token")
 }
 
+type deadlineTransport struct {
+	started bool
+}
+
+func (t *deadlineTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.started = request.Context().Err() == nil
+	defer func() { _ = request.Body.Close() }()
+	<-request.Context().Done()
+	return nil, request.Context().Err()
+}
+
 func TestNotificationClientFailureBoundaries(t *testing.T) {
 	t.Parallel()
 	payload := adapterPayload()
@@ -211,31 +223,27 @@ func TestNotificationClientDisablesEnvironmentProxies(t *testing.T) {
 
 func TestNotificationClientHonorsCallerDeadline(t *testing.T) {
 	t.Parallel()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		close(started)
-		<-release
-	}))
-	// Release the intentionally blocked fixture handler before server cleanup.
-	t.Cleanup(func() {
-		close(release)
-		server.CloseClientConnections()
-		server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		const callerTimeout = 100 * time.Millisecond
+
+		transport := &deadlineTransport{}
+		c := NewClient(v1.NotificationWebhook, false)
+		c.http.Transport = transport
+		ctx, cancel := context.WithTimeout(context.Background(), callerTimeout)
+		defer cancel()
+		started := time.Now()
+		result := c.Send(ctx, "https://receiver.example/hook", adapterPayload())
+		if !transport.started {
+			t.Fatal("request did not enter transport with a live context")
+		}
+		// Synctest's virtual clock makes an exact deadline comparison deterministic.
+		if elapsed := time.Since(started); elapsed != callerTimeout {
+			t.Fatalf("request elapsed time = %s, want caller deadline %s", elapsed, callerTimeout)
+		}
+		if result.Code != notification.OutcomeCanceled {
+			t.Fatalf("deadline result = %+v", result)
+		}
 	})
-	c := NewClient(v1.NotificationWebhook, false)
-	c.http.Transport = server.Client().Transport
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	result := c.Send(ctx, server.URL+"/hook", adapterPayload())
-	if result.Code != notification.OutcomeCanceled {
-		t.Fatalf("deadline result = %+v", result)
-	}
-	select {
-	case <-started:
-	default:
-		t.Fatal("deadline fixture never received request")
-	}
 }
 
 func TestNotificationClientAcknowledgmentsAndBounds(t *testing.T) {

@@ -84,6 +84,7 @@ spec:
 Then:
 
 ```bash
+# Use Go 1.27.5 or newer to include the December 2026 security fixes.
 go install github.com/skaphos/oiax/v2/cmd/oiax@latest
 
 oiax validate    # semantic validation of the graph
