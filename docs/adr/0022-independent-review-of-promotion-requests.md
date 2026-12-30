@@ -1,4 +1,4 @@
-# 0020 — Enforce independent review of promotion requests with a required check
+# 0022 — Enforce independent review of promotion requests with a required check
 
 - Status: proposed
 - Date: 2026-11-06
