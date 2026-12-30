@@ -2,10 +2,10 @@ version: "3"
 
 vars:
   TASK_RUNNER: go -C tools tool task -d ..
-  GOLANGCI_RUNNER: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-  GOIMPORTS_RUNNER: go run golang.org/x/tools/cmd/goimports@v0.52.0
+  GOLANGCI_RUNNER: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+  GOIMPORTS_RUNNER: go run golang.org/x/tools/cmd/goimports@v0.54.0
   STATICCHECK_RUNNER: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
-  GOVULNCHECK_RUNNER: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0
+  GOVULNCHECK_RUNNER: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 tasks:
   default:
@@ -59,6 +59,20 @@ tasks:
       - go -C tools test -timeout=10m -race -shuffle=on ./checkcoverage
       - go -C tools run ./checkcoverage -profile ../coverage-notifications.out
       - go test -timeout=10m -race -shuffle=on ./internal/forge/github ./internal/forge/azuredevops ./internal/forge/marker ./internal/reconcile ./internal/cli -run Notification
+
+  textsafe:coverage:
+    desc: Race/shuffle internal/textsafe and enforce its 95% coverage floor (spec 002)
+    cmds:
+      - go test -timeout=10m -race -shuffle=on -covermode=atomic -coverprofile=coverage-textsafe.out ./internal/textsafe/...
+      - go -C tools run ./checkcoverage -profile ../coverage-textsafe.out -prefix github.com/skaphos/oiax/v2/internal/textsafe -min 95
+
+  textsafe:fuzz:
+    desc: Bounded fuzz campaigns for every internal/textsafe target (spec 002)
+    cmds:
+      - go test ./internal/textsafe -run '^$' -fuzz '^FuzzSubject$' -fuzztime={{.FUZZTIME | default "30s"}} -parallel=2
+      - go test ./internal/textsafe -run '^$' -fuzz '^FuzzLogCommand$' -fuzztime={{.FUZZTIME | default "30s"}} -parallel=2
+      - go test ./internal/textsafe -run '^$' -fuzz '^FuzzPlainLink$' -fuzztime={{.FUZZTIME | default "30s"}} -parallel=2
+      - go test ./internal/textsafe -run '^$' -fuzz '^FuzzMarkdown$' -fuzztime={{.FUZZTIME | default "30s"}} -parallel=2
 
   notifications:fuzz:
     desc: Bounded parser fuzz campaigns (no live resources)

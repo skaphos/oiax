@@ -71,16 +71,19 @@ Configuration and body files are pinned to the same commit. `validate` is local;
 claims or writes remote refs. Its preview cannot confirm receiver credentials or
 visibility. Notification-only backlog does not cause detailed exit 2.
 
-The first enabled reconcile establishes a current cutoff before core request
-creation. It does not replay historical merges. Discovery starts one second before
-  the cutoff to account for whole-second creation evidence; requests in that narrow
-  boundary are checked, but only events admitted at or after the cutoff are delivered.
-afterwards, which is why the scan cannot stop at the cutoff: on GitHub it still
-pages the request index in creation order from the beginning of history, because
-a request opened years ago can merge today. Budget roughly one index page read
-per 100 requests in the repository, per event kind, per run; the per-request
-reads and the ledger growth are what the interval bounds. Azure DevOps filters
-by time range server-side and reads no index pages below the cutoff. Creation
+The first enabled reconcile sets a cutoff from the runner's UTC clock before
+creating requests. It does not replay historical merges. Discovery looks back
+one second from the earliest active cutoff for each event kind to check
+whole-second creation evidence. The cutoff itself stays fixed. Requests in that
+narrow boundary are checked, but only events admitted at or after the cutoff are
+delivered.
+
+On GitHub, the scan cannot stop at the cutoff because it still pages the request
+index in creation order from the beginning of history. A request opened years ago
+can merge today. Budget roughly one index page read per 100 requests in the
+repository, per event kind, per run. The interval limits per-request reads and
+ledger growth. Azure DevOps filters by scan interval server-side, including the
+one-second lookback, and reads no index pages below that interval. Creation
 provenance is captured in a separate immutable comment in the actual POST, so
 later runs can recover after a crash or failed follow-up metadata update.
 Adopting an existing request does not manufacture a new creation or rewrite its
@@ -250,6 +253,75 @@ not pin an old SHA or select a competing revision by timestamp. Never delete the
 notes ref to clear a warning: that loses duplicate-prevention evidence. Missing
 notes cannot be distinguished automatically from first activation, so protect and
 back up the ref using your repository's normal reviewed recovery process.
+
+## Operating assumptions: runner clocks and one version per graph
+
+Two assumptions hold delivery together. Oiax does not detect when either one is
+broken, so treat both as deployment requirements.
+
+**Runner clocks agree.** Keep every runner that reconciles a graph within a few
+seconds of the others and of the forge. In practice this means NTP-synchronized
+hosted or self-hosted runners. Clock skew causes two failures:
+
+- A claim lease's expiry is written from the claiming runner's own clock, and
+  other runners compare it with theirs. A runner that is behind writes leases
+  that the others already see as expired, so two runs can send the same batch
+  at once. The two-minute lease absorbs small skew, not minutes of it.
+- A subscription's cutoff is set from the activating runner's clock, and each
+  event is admitted only when its forge timestamp is not before that cutoff.
+  This applies to merges and creations alike. A runner ahead of the forge
+  therefore drops events that the forge timestamps just after activation, as
+  `subscription-not-active` / `before-subscription-cutoff`. The first enabled
+  run's own `request-created` events are the most exposed, because Oiax opens
+  them immediately after setting the cutoff. Only a sub-second difference on
+  those is tolerated. A merge that lands within the skew window after
+  activation is dropped the same way.
+
+**One Oiax version per graph.** Do not let two binary versions reconcile the
+same graph while notifications are enabled, even briefly. The ledger reader
+rejects fields it does not recognize
+([ADR 0014](../adr/0014-notification-delivery-ledger.md)). When an older run
+re-reads a ledger that a newer run has just written with an additive field such
+as `lastStatus`, it fails to decode it mid-batch, and its receipt write fails
+too. The records it had already sent are claimed again after the lease expires,
+which duplicates messages.
+
+Editing workflow files does not prevent this. It does not stop runs that are
+already in progress or queued on the old version, and on a push-triggered graph
+the change reaches each branch only through further runs, so an exact-pin
+rollout always overlaps versions for a while. To upgrade a graph whose
+notifications are already enabled, suspend notification I/O first:
+
+1. Save the previous notification block and each destination's `enabled` value.
+   If both binaries can parse the entire notification block, set `enabled: false`
+   on **every** destination. If either binary cannot parse that block,
+   remove the optional notification block entirely. Merge this configuration-only
+   change to the branch the configuration is pinned to. With all destinations
+   disabled, new runs do no discovery, ledger reads or writes, or sends. A run
+   already in progress can still deliver messages, so drain those runs, then
+   cancel queued runs that use the old version.
+2. Roll the new version out to every workflow that reconciles the graph while
+   notifications are suspended. Verify that every workflow uses one compatible
+   version and that no queued runs still use the old version.
+3. Only after every participant can parse the saved block and ledger, restore
+   the saved notification block or the previous `enabled` values, and change
+   nothing else. A destination that was already disabled before the upgrade
+   stays disabled. For the ones you re-enable, the prior epoch and backlog
+   resume, including eligible events from the disabled interval (see
+   [changing destination identity](#changing-destination-identity-and-rollback)).
+
+The [two-phase upgrade](upgrading-v2.md#push-triggered-graphs-upgrade-the-wrapper-on-every-branch-first)
+covers the separate case of moving from v1, before notifications are enabled.
+
+Current releases use runner UTC time for activation cutoffs and scan bounds.
+The proposed [ADR 0021](../adr/0021-notification-clock-and-ledger-tolerance.md)
+would use forge time for new cutoffs and new scan bounds, with no automatic
+backdating. If a successful identity response has no usable `Date`, it would
+fall back to runner UTC time and report a diagnostic. This is not runtime
+behavior yet. Current strict ledger decoding, one active notification version
+per graph, and the suspend, drain, upgrade, restore sequence above still apply.
+See [#97](https://github.com/skaphos/oiax/issues/97) and the [version-skew
+operator guide](../reference/version-skew.md).
 
 ## Recovering an unreachable configuration revision
 

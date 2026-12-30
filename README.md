@@ -84,6 +84,7 @@ spec:
 Then:
 
 ```bash
+# Use Go 1.27.5 or newer to include the December 2026 security fixes.
 go install github.com/skaphos/oiax/v2/cmd/oiax@latest
 
 oiax validate    # semantic validation of the graph
@@ -165,6 +166,7 @@ artifacts). See
 - [Architecture](docs/architecture.md) — the design: promotion graph,
   equivalence ladder, backflow, execution model, security posture
 - [Configuration reference](docs/reference/configuration.md)
+- [Version skew and rolling upgrades](docs/reference/version-skew.md)
 - [Managed-request notifications](docs/guides/notifications.md) — Teams, Slack,
   webhooks, read-only previews and delivery recovery.
 - [CLI reference](docs/reference/cli.md) (generated)

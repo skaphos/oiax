@@ -95,7 +95,8 @@ long-lived branches, and never attempts automatic conflict resolution.
 ## Managed change requests
 
 Managed requests are identified by a machine-readable marker in the
-request body plus branch relationship — never by title:
+request body, the branch relationship it declares, and who opened the
+request — never by title:
 
 ```html
 <!--
@@ -111,6 +112,14 @@ oiax:
 
 Default labels: `oiax` plus `oiax/promotion` or `oiax/backflow`.
 Unmanaged requests between the same branches are never closed or edited.
+
+The marker and the branch names are chosen by whoever opens a request, so
+they are not sufficient on their own: a request is managed only when it
+was also opened by the identity Oiax's token acts as, or by one listed in
+`OIAX_TRUSTED_AUTHORS`
+([ADR 0020](adr/0020-managed-request-author-provenance.md)). A request
+that carries a marker but was opened by anyone else is left alone and
+named in a warning.
 
 Lifecycle: a promotion request's head *is* the live source branch, so
 new source commits join the open request naturally; Oiax updates the
@@ -281,7 +290,9 @@ Oiax. `actions/checkout` materializes only the triggering branch as a local
 head and does not set `origin/HEAD`, so the Action fetches every branch head
 into `refs/remotes/origin/*` and runs `git remote set-head origin --auto`.
 This makes every graph branch resolvable — Oiax resolves a branch name to its
-local head or, failing that, its origin-tracking ref — and the default
+origin-tracking ref or, when there is none, its local head, so a re-run or a
+queued run whose checkout is a superseded SHA still plans against the
+fetched tip — and the default
 config-ref (`origin/HEAD`) known, so a multi-branch graph reconciles on its
 first run and configuration resolves from the default branch without pinning
 `--config-ref`. Use `fetch-depth: 0` on `actions/checkout` (as above) so the
@@ -340,6 +351,20 @@ Structured logging (`OIAX_LOG_FORMAT=text|json`); in GitHub Actions,
 workflow annotations for warnings/errors and a plan summary written to
 `$GITHUB_STEP_SUMMARY`. Credential values never appear in output.
 
+A backflow conflict is published after apply, once the conflict record's
+fate is known: `internal/reconcile` returns one `DivergenceReport` per
+diverging edge (the record's status and address, and the guidance body
+rendered for the summary surface), and the CLI writes the conflict
+sections as the last summary write, within the host's 1 MiB budget, then
+emits one warning per conflicting edge and the per-edge exit-3 message.
+Untrusted commit text reaches those surfaces only through
+`internal/textsafe` (clean once, then contain per surface), and a
+configured conflict template that reads commit text is kept out of the
+summary by a parse-tree check. Under a detected CI host every log line,
+annotation or not, has host command sequences (`::`, `##vso[`, `##[`)
+broken before it is written, so untrusted text in a message or attribute
+cannot inject a CI command.
+
 ## Security posture
 
 - Configuration is read from a pinned ref
@@ -348,6 +373,9 @@ workflow annotations for warnings/errors and a plan summary written to
   `pull_request_target` is not a default trigger.
 - Configuration is declarative data — Oiax never invokes commands it
   defines, and request templates evaluate nothing.
+- A pull request is treated as managed only when the forge records a
+  trusted Oiax identity as its author; a copied marker grants nothing
+  ([ADR 0020](adr/0020-managed-request-author-provenance.md)).
 - Branch names are passed to git as data (`git check-ref-format`
   validation, `--` separators), never interpolated into shell.
 - Backflow runs in an ephemeral detached worktree, never the caller's

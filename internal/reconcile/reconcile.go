@@ -30,6 +30,7 @@ import (
 	"github.com/skaphos/oiax/v2/internal/engine"
 	"github.com/skaphos/oiax/v2/internal/forge"
 	"github.com/skaphos/oiax/v2/internal/git"
+	"github.com/skaphos/oiax/v2/internal/textsafe"
 	"github.com/skaphos/oiax/v2/internal/tmpl"
 	v1 "github.com/skaphos/oiax/v2/pkg/api/v1"
 )
@@ -42,6 +43,14 @@ import (
 // while the same object id merely embedded in a prose sentence is not mistaken
 // for provenance.
 var cherryPickedFromRE = regexp.MustCompile(`(?m)^\(cherry picked from commit ([0-9a-f]{7,64})\)$`)
+
+// trailerLineRE matches one line of a git trailer block: a "Token: value"
+// trailer (token letters, digits and hyphens, as git accepts) or an indented
+// continuation of the previous trailer. provenanceSHAs walks back through
+// these to find a provenance line that other trailers, such as Signed-off-by,
+// follow. A URL ("https://…") is not a trailer: its colon is not followed by
+// whitespace.
+var trailerLineRE = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9-]*:(?:[ \t].*)?|[ \t]+\S.*)$`)
 
 // Coordinator wires the git layer and a forge provider to the engine. It
 // holds no mutable state of its own; Plan and Apply take a context and
@@ -71,6 +80,10 @@ type Coordinator struct {
 	// conflict artifacts (SKA-54). A nil Templates uses the built-in
 	// defaults, mirroring Log's nil-safety.
 	Templates *tmpl.Set
+	// ArtifactNoun names the conflict artifact in operator-facing text:
+	// "issue" for GitHub, "work item" for Azure DevOps. Empty means "issue"
+	// (test fakes).
+	ArtifactNoun string
 	// Optional notification inputs remain separate from engine.Graph. Effects
 	// are wired only by the notification coordinator, never by branch planning.
 	NotificationPolicy      *v1.NotificationPolicy
@@ -92,6 +105,9 @@ type Result struct {
 	// Divergence is true when the plan reported any divergence requiring
 	// human attention (drives reconcile's exit code 3).
 	Divergence bool
+	// Divergences reports each edge that contributed to Divergence, in plan
+	// action order (spec 002). Invariant: Divergence == (len(Divergences) > 0).
+	Divergences []DivergenceReport
 	// Conflicts counts the durable backflow-conflict artifacts CREATED this
 	// run (SKA-601) — an apply-summary count only, never surfaced in the plan
 	// JSON. Adopt/advance/consolidate/close do not increment it.
@@ -112,6 +128,7 @@ func (c *Coordinator) Plan(ctx context.Context) (engine.Plan, error) {
 	c.warnMergeMethodMismatch(ctx)
 	c.warnSourceBranchDeletion(ctx)
 	c.warnConflictArtifactSupport(ctx)
+	c.noteLocalHeadDivergence(ctx)
 
 	// A shallow clone (actions/checkout's default fetch-depth: 1) has no merge
 	// base for fork points that predate the fetch depth, so the patch-identity
@@ -797,26 +814,33 @@ func (c *Coordinator) commitBodies(ctx context.Context, revs ...string) (map[str
 }
 
 // provenanceSHAs returns every source object id named by a standalone
-// "(cherry picked from commit <sha>)" line that sits at the END of any
-// blank-line-delimited paragraph of a commit body.
+// "(cherry picked from commit <sha>)" line that sits in the TRAILING TRAILER
+// BLOCK of any blank-line-delimited paragraph of a commit body: the run of
+// trailer lines that ends the paragraph.
 //
-// `git cherry-pick -x` always writes its provenance as the FINAL line of the
-// message, so on an ordinary returned commit the line is the tail of the body's
-// last paragraph. When several -x'd commits are combined into one — a backflow
-// return branch squash-merged into the target — each original commit's
-// provenance line survives as the tail of its own block, and only the very last
-// block's line sits in the body's final paragraph. Scanning the tail of EVERY
-// paragraph recovers all of them, so a squash-merged return is recognized as
-// already-returned by identity instead of being re-proposed (and then failing
-// as a spurious divergence or conflict) on the next reconcile.
+// `git cherry-pick -x` writes its provenance into the message's trailer block,
+// so on an ordinary returned commit the line is in the body's last paragraph.
+// It is usually that paragraph's final line, but not always:
+// `git cherry-pick -x -s`, --signoff, or a DCO hook appends a Signed-off-by
+// trailer after it (#138). Accepting the line anywhere in the trailing run of
+// trailers, rather than only as the final line, recognizes those returns
+// instead of re-proposing them.
 //
-// Matching only a paragraph's final line preserves the guard the previous
-// last-paragraph-only rule provided: a provenance line merely quoted inside a
-// prose paragraph — not at its tail — is not read as genuine provenance, so a
-// stray mention cannot falsely mark a live hotfix already-returned and silently
-// drop it. This mirrors git's own trailer semantics (a trailer is the last
-// blank-line-delimited block's key:value lines), which backflowSkipTrailers
-// leans on for the O6 skip trailer.
+// When several -x'd commits are combined into one — a backflow return branch
+// squash-merged into the target — each original commit's provenance survives
+// in the trailer run of its own block, and only the very last block's sits in
+// the body's final paragraph. Scanning EVERY paragraph recovers all of them,
+// so a squash-merged return is recognized as already-returned by identity
+// instead of being re-proposed (and then failing as a spurious divergence or
+// conflict) on the next reconcile.
+//
+// Walking back only through trailer lines preserves the guard the earlier
+// rules provided: a provenance phrase quoted inside prose — embedded in a
+// sentence, or followed by a non-trailer line — is not read as genuine
+// provenance, so a stray mention cannot falsely mark a live hotfix
+// already-returned and silently drop it. This follows git's own trailer
+// parsing, which counts "(cherry picked from commit " as a trailer prefix and
+// treats indented lines as continuations.
 func provenanceSHAs(body string) []string {
 	var shas []string
 	for _, para := range strings.Split(strings.TrimRight(body, "\n"), "\n\n") {
@@ -824,12 +848,21 @@ func provenanceSHAs(body string) []string {
 		if para == "" {
 			continue
 		}
-		last := para
-		if i := strings.LastIndex(para, "\n"); i >= 0 {
-			last = para[i+1:]
+		lines := strings.Split(para, "\n")
+		var found []string
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := lines[i]
+			if m := cherryPickedFromRE.FindStringSubmatch(line); m != nil {
+				found = append(found, m[1])
+				continue
+			}
+			if !trailerLineRE.MatchString(line) {
+				break
+			}
 		}
-		if m := cherryPickedFromRE.FindStringSubmatch(last); m != nil {
-			shas = append(shas, m[1])
+		// Walking backward collected them last-first; keep message order.
+		for i := len(found) - 1; i >= 0; i-- {
+			shas = append(shas, found[i])
 		}
 	}
 	return shas
@@ -951,6 +984,7 @@ func (c *Coordinator) Apply(ctx context.Context, plan engine.Plan) (Result, erro
 
 		case engine.ActionReportDivergence:
 			res.Divergence = true
+			res.addReport(DivergenceReport{From: a.From, To: a.To, Kind: KindOther})
 			// A merge-strategy backflow edge can diverge here (never entering
 			// applyBackflow) via the ADR-0006 amendments — a skip trailer in
 			// range, or a target that forbids merge commits (planMergeBackflow).
@@ -1053,10 +1087,9 @@ func (c *Coordinator) applyBackflow(ctx context.Context, a engine.Action, res *R
 		if err != nil {
 			var conflict *git.MergeConflict
 			if errors.As(err, &conflict) {
+				// The conflict warning is emitted by the CLI after apply, once
+				// the artifact's address is known (spec 002 FR-001).
 				res.Divergence = true
-				c.log().Warn(fmt.Sprintf(
-					"backflow %s -> %s halted on merge conflict at %s %q; no request created",
-					a.From, a.To, conflict.SHA, conflict.Subject))
 				// Merge attempts the whole source set (no per-commit clean
 				// count), so whole == true and applied is ignored. Best-effort;
 				// never downgrades the exit-3 divergence above.
@@ -1078,10 +1111,9 @@ func (c *Coordinator) applyBackflow(ctx context.Context, a engine.Action, res *R
 			if errors.As(err, &conflict) {
 				// Reported divergence (reconcile exit 3): surface the failing
 				// commit and how many applied cleanly, push nothing, create nothing.
+				// The conflict warning is emitted by the CLI after apply, once
+				// the artifact's address is known (spec 002 FR-001).
 				res.Divergence = true
-				c.log().Warn(fmt.Sprintf(
-					"backflow %s -> %s halted on cherry-pick conflict at %s %q after %d applied cleanly; no request created",
-					a.From, a.To, conflict.SHA, conflict.Subject, conflict.Applied))
 				// Cherry-pick carries a per-commit clean count, so whole ==
 				// false. Best-effort; never downgrades the exit-3 divergence.
 				return c.recordBackflowConflict(ctx, a, st, conflict.SHA, conflict.Subject, conflict.Applied, false, conflicted, res)
@@ -1442,6 +1474,36 @@ func (c *Coordinator) warnMergeMethodMismatch(ctx context.Context) {
 	}
 }
 
+// noteLocalHeadDivergence logs, once per graph branch, when the checked-out
+// local head differs from the fetched origin-tracking ref. Oiax plans against
+// the origin-tracking ref (see git.Runner.resolveBranchRef), so this line is
+// what explains why a re-run, a queued run, or a stale local checkout reports
+// different numbers from the run it was started for (#108). It is
+// informational, not a CI annotation: the plan is correct. A lookup failure is
+// logged at debug and skipped; the edge observation that follows surfaces any
+// real git failure.
+func (c *Coordinator) noteLocalHeadDivergence(ctx context.Context) {
+	names := make([]string, 0, len(c.Graph.Branches))
+	for name := range c.Graph.Branches {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		local, origin, diverged, err := c.Git.LocalHeadDivergence(ctx, name)
+		if err != nil {
+			c.log().Debug(fmt.Sprintf("skipping local-head divergence check for branch %q: %v", name, err))
+			continue
+		}
+		if !diverged {
+			continue
+		}
+		c.log().Info(fmt.Sprintf(
+			"branch %q: planning against the fetched origin tip %s, not the checked-out local head %s "+
+				"(a re-run, a queued run, or a local branch that differs from origin)",
+			name, origin, local))
+	}
+}
+
 // warnSourceBranchDeletion warns when the repository automatically deletes a
 // merged request's source branch.
 //
@@ -1555,6 +1617,14 @@ func toEngineCommits(cs []git.Commit) []engine.Commit {
 // none was injected — mirroring log()'s nil-safety. The rendered human
 // text always sits ABOVE the machine-readable marker the provider appends;
 // the marker itself is never templatable (see internal/tmpl).
+// artifactNoun is ArtifactNoun, defaulting to "issue".
+func (c *Coordinator) artifactNoun() string {
+	if c.ArtifactNoun != "" {
+		return c.ArtifactNoun
+	}
+	return "issue"
+}
+
 func (c *Coordinator) templates() *tmpl.Set {
 	if c.Templates != nil {
 		return c.Templates
@@ -1676,14 +1746,17 @@ func (c *Coordinator) canonicalConflictArtifacts(ctx context.Context, arts []for
 }
 
 // recordBackflowConflict ensures a durable conflict artifact exists for the
-// (a.From -> a.To) edge, keyed to the live source head. It first marks the edge
-// conflicted for this run (before any forge I/O), then best-effort ensures the
-// artifact: create-if-absent, adopt-if-same-head, advance-to-live-tip
-// otherwise, under a guard that never regresses the record to a staler run's
-// head. A forge failure logs a warning and returns nil so the exit-3
-// divergence is never downgraded to exit 1 (ADR 0008). Only called inside the
-// errors.As conflict branches. whole distinguishes merge (true) from
-// cherry-pick (false); applied is the clean count and is ignored when whole.
+// (a.From -> a.To) edge, keyed to the live source head, and reports the
+// conflict for the CLI's surfaces (spec 002). It first marks the edge
+// conflicted for this run (before any forge I/O) and appends the edge's
+// KindConflict report, then renders the summary guidance, then best-effort
+// ensures the artifact: create-if-absent, adopt-if-same-head,
+// advance-to-live-tip otherwise, under a guard that never regresses the record
+// to a staler run's head. Every exit path leaves the report's ArtifactStatus
+// set. A forge failure logs a warning and returns nil so the exit-3 divergence
+// is never downgraded to exit 1 (ADR 0008). Only called inside the errors.As
+// conflict branches. whole distinguishes merge (true) from cherry-pick
+// (false); applied is the clean count and is ignored when whole.
 func (c *Coordinator) recordBackflowConflict(
 	ctx context.Context, a engine.Action, st engine.EdgeState,
 	sha, subject string, applied int, whole bool,
@@ -1694,10 +1767,69 @@ func (c *Coordinator) recordBackflowConflict(
 	edge := [2]string{a.From, a.To}
 	conflicted[edge] = true
 
-	// (2) The full live source head is the ancestry key.
-	curHead := st.To.Head
+	// (2) The report the CLI prints. Not recorded until a path below says
+	// otherwise. The subject is cleaned once here (spec 002 FR-013) and every
+	// surface applies its own containment on output.
+	cleanSubject := textsafe.Subject(subject)
+	g := &ConflictGuidance{
+		Strategy:     string(c.Graph.Backflow.Strategy),
+		SHA:          sha,
+		Subject:      cleanSubject,
+		Applied:      applied,
+		Whole:        whole,
+		Artifact:     ArtifactNotRecorded,
+		ArtifactNoun: c.artifactNoun(),
+	}
+	if g.Strategy == "" {
+		g.Strategy = string(v1.BackflowStrategyCherryPick)
+	}
+	res.addReport(DivergenceReport{From: a.From, To: a.To, Kind: KindConflict, Conflict: g})
+	known := func(art forge.ConflictArtifact) {
+		g.Artifact = ArtifactKnown
+		g.ArtifactID = string(art.ID)
+		g.ArtifactURL = art.URL
+	}
 
-	// (3) Capability gate (best-effort). A forge that cannot host conflict
+	// (3) The template context, shared by the artifact and the summary. The
+	// failing subject is attacker-influenceable free text and lives ONLY in
+	// the rendered human text, never in a marker identity field. Commit
+	// subjects are cleaned for both surfaces (tmpl.NewCommit only caps them).
+	tc := c.backflowContext(a, st, "conflict")
+	// Clean each commit subject from its RAW value, matched by SHA:
+	// tmpl.NewCommit has already capped the context's copy, and capping
+	// before removing invisible characters could leave only the "…"
+	// (review on #160).
+	raw := make(map[string]string, len(st.ToReturn))
+	for _, cm := range st.ToReturn {
+		raw[cm.SHA] = cm.Subject
+	}
+	for i := range tc.Commits {
+		if s, ok := raw[tc.Commits[i].SHA]; ok {
+			tc.Commits[i].Subject = textsafe.Subject(s)
+		} else {
+			tc.Commits[i].Subject = textsafe.Subject(tc.Commits[i].Subject)
+		}
+	}
+	tc.Conflict = &tmpl.Conflict{
+		SHA: sha, Subject: cleanSubject, Applied: applied, Whole: whole,
+		// Best-effort: enriches the operator guidance when the failing commit is
+		// a squash rollup, never gates the exit-3 record.
+		SquashCommits: c.squashCommitCount(ctx, sha),
+	}
+
+	// (4) The summary guidance, rendered whatever happens to the artifact:
+	// when no artifact can be kept it is the only guidance. A configured body
+	// that reads commit text is replaced by the built-in one (spec 002 FR-016).
+	if body, builtin, err := c.templates().BackflowConflictSummary(tc); err != nil {
+		g.RenderFailed = true
+		c.log().Warn(fmt.Sprintf(
+			"backflow conflict summary text render failed for %s -> %s", a.From, a.To), "err", err)
+	} else {
+		g.SummaryBody = body
+		g.BuiltinFallback = builtin
+	}
+
+	// (5) Capability gate (best-effort). A forge that cannot host conflict
 	// artifacts at all — GitHub with Issues disabled — would fail every write
 	// below with a 410 that reads as transient, and every reconcile would
 	// re-attempt and re-warn forever. Name the actual problem and skip the
@@ -1706,6 +1838,7 @@ func (c *Coordinator) recordBackflowConflict(
 	// path — the advisory check must never suppress recording on a working
 	// forge.
 	if supported, err := c.Forge.SupportsConflictArtifacts(ctx); err == nil && !supported {
+		g.Artifact = ArtifactUnhostable
 		c.log().Warn(fmt.Sprintf(
 			"cannot record a durable conflict artifact for %s -> %s: the repository cannot host "+
 				"conflict artifacts (on GitHub, the Issues feature is disabled); enable Issues in "+
@@ -1714,7 +1847,7 @@ func (c *Coordinator) recordBackflowConflict(
 		return nil
 	}
 
-	// (4) List (best-effort). The conflicted flag is already set, so a list
+	// (6) List (best-effort). The conflicted flag is already set, so a list
 	// failure leaves any existing artifact untouched and exit 3 intact.
 	arts, err := c.Forge.ListConflictArtifacts(ctx, c.Graph.Name)
 	if err != nil {
@@ -1724,23 +1857,23 @@ func (c *Coordinator) recordBackflowConflict(
 		return nil
 	}
 
-	// (5) Consolidate duplicates on the read path and pick the canonical.
+	// (7) Consolidate duplicates on the read path and pick the canonical.
+	// Consolidation can close an artifact an EARLIER edge's report names (a
+	// concurrent run created a lower-numbered one); re-point those reports
+	// now, since a later failing action skips the end-of-Apply sweep.
 	canon := c.canonicalConflictArtifacts(ctx, arts)
+	res.repointConflictArtifacts(canon)
 	existing, ok := canon[edge]
-
-	// (6) The spec to create or refresh with, keyed to this run's live head.
-	// The failing subject is attacker-influenceable free text and lives ONLY
-	// in the rendered human text, never in a marker identity field. Unlike
-	// the create paths, a render failure here follows this function's
-	// best-effort posture (ADR 0008): warn and leave the artifact for the
-	// next run rather than downgrade the exit-3 divergence to exit 1.
-	tc := c.backflowContext(a, st, "conflict")
-	tc.Conflict = &tmpl.Conflict{
-		SHA: sha, Subject: subject, Applied: applied, Whole: whole,
-		// Best-effort: enriches the operator guidance when the failing commit is
-		// a squash rollup, never gates the exit-3 record.
-		SquashCommits: c.squashCommitCount(ctx, sha),
+	if ok {
+		known(existing)
 	}
+
+	// (8) The spec to create or refresh with, keyed to this run's live head.
+	// Unlike the create paths, a render failure here follows this function's
+	// best-effort posture (ADR 0008): warn and leave the artifact for the
+	// next run rather than downgrade the exit-3 divergence to exit 1. A known
+	// artifact stays the pointer (spec 002 FR-007).
+	curHead := st.To.Head
 	title, body, terr := c.templates().BackflowConflict(tc)
 	if terr != nil {
 		c.log().Warn(fmt.Sprintf(
@@ -1757,17 +1890,35 @@ func (c *Coordinator) recordBackflowConflict(
 		Body:       body,
 	}
 
-	// (7) Absent: create.
+	// (9) Absent: create.
 	if !ok {
-		if _, err := c.Forge.CreateConflictArtifact(ctx, spec); err != nil {
+		created, err := c.Forge.CreateConflictArtifact(ctx, spec)
+		if errors.Is(err, forge.ErrConflictArtifactsUnsupported) {
+			// The forge refused the write because the repository cannot host
+			// artifacts (GitHub's create-time 410, reachable when the advisory
+			// capability read failed or was stale): the same outcome as the
+			// capability gate, not a retry.
+			g.Artifact = ArtifactUnhostable
+			c.log().Warn(fmt.Sprintf(
+				"cannot record a durable conflict artifact for %s -> %s: the repository cannot host "+
+					"conflict artifacts (on GitHub, the Issues feature is disabled); enable Issues in "+
+					"Settings -> General -> Features to get durable backflow-conflict records",
+				a.From, a.To), "err", err)
+			return nil
+		}
+		if err != nil {
 			c.log().Warn(fmt.Sprintf(
 				"backflow conflict artifact create failed for %s -> %s; leaving for next run",
 				a.From, a.To), "err", err)
 			return nil
 		}
+		known(created)
 		res.Conflicts++
 		return nil
 	}
+
+	// From here the canonical artifact is known and stays the pointer on every
+	// path: adopted, advanced, advance failed, or left alone.
 
 	// updateArtifact refreshes the canonical artifact in place (best-effort). An
 	// advance is not a new artifact, so it never bumps res.Conflicts.
@@ -1780,7 +1931,7 @@ func (c *Coordinator) recordBackflowConflict(
 		return nil
 	}
 
-	// (8) Present: decide the write on the recorded head vs the live head.
+	// (10) Present: decide the write on the recorded head vs the live head.
 	if existing.SourceHead == curHead {
 		// Adopt, no write: the recorded head matches this run's source head, so
 		// the artifact already points the operator at the right stuck head. We
@@ -1841,6 +1992,11 @@ func (c *Coordinator) resolveBackflowConflicts(ctx context.Context, conflicted m
 	}
 	// Consolidate any leaked duplicate on the read path, then sweep canonicals.
 	canon := c.canonicalConflictArtifacts(ctx, arts)
+	// A concurrent run can have created a lower-numbered artifact for an edge
+	// this run just recorded; consolidation then closed this run's. Point the
+	// edge's report at the surviving canonical so no surface links a closed
+	// duplicate.
+	res.repointConflictArtifacts(canon)
 	if len(canon) == 0 {
 		// Nothing to sweep — skip the git ancestry work entirely.
 		return nil

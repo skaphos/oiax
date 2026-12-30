@@ -38,6 +38,9 @@ func newProvider(t *testing.T, srv *httptest.Server) *Provider {
 		// Shrink backoff so retry paths run instantly under test; a
 		// server-provided Retry-After of 0 still exercises the honoring path.
 		retryBackoff: time.Microsecond,
+		// Fixtures here carry no author; author provenance has its own tests
+		// (authors_test.go), which leave this off.
+		anyAuthor: true,
 	}
 }
 
@@ -2287,7 +2290,8 @@ func TestCreateConflictArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateConflictArtifact: %v", err)
 	}
-	want := forge.ConflictArtifact{ID: "7", Source: "main", Target: "development", SourceHead: "abc123"}
+	want := forge.ConflictArtifact{ID: "7", Source: "main", Target: "development", SourceHead: "abc123",
+		URL: "https://github.com/acme/widgets/issues/7"}
 	if got != want {
 		t.Errorf("created = %+v, want %+v", got, want)
 	}

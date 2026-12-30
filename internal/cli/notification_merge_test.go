@@ -28,39 +28,98 @@ import (
 	notificationstore "github.com/skaphos/oiax/v2/internal/notification/store"
 )
 
+// notificationBinary is the package's one fixture CLI. Every caller needs the
+// same variant — one overlay, race-enabled exactly when this test binary is —
+// so it is built at most once per package run, by whichever test asks first,
+// and the rest wait for that result. Building per test let several parallel
+// (race) builds contend on a loaded runner under a fixed deadline (#112).
+var notificationBinary struct {
+	once      sync.Once
+	dir, path string
+	err       error
+}
+
+// TestMain exists only to remove the shared fixture binary: it must outlive
+// every test that uses it, so no single test's TempDir can own it.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if notificationBinary.dir != "" {
+		if err := os.RemoveAll(notificationBinary.dir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove fixture CLI:", err)
+		}
+	}
+	os.Exit(code)
+}
+
 // Build the real entrypoint with fixture-only connection setup. See testdata's
 // README for the exact boundary and the distinction from live acceptance.
+//
+// The build has no deadline of its own: it runs inside the package's go test
+// -timeout, which reports the stuck test if it ever hangs, rather than under a
+// fixed per-test limit that a slow, loaded runner can trip.
 func buildNotificationBinary(t *testing.T) string {
 	t.Helper()
+	notificationBinary.once.Do(func() {
+		notificationBinary.dir, notificationBinary.path, notificationBinary.err = compileNotificationBinary()
+	})
+	if notificationBinary.err != nil {
+		t.Fatal(notificationBinary.err)
+	}
+	return notificationBinary.path
+}
+
+func compileNotificationBinary() (dir, binary string, err error) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
-		t.Fatal(err)
+		return "", "", err
 	}
-	dir := t.TempDir()
+	dir, err = os.MkdirTemp("", "oiax-notification-fixture-")
+	if err != nil {
+		return "", "", err
+	}
 	runtimePath := filepath.Join(root, "internal/reconcile/notification_runtime.go")
 	source, err := os.ReadFile(runtimePath)
 	if err != nil {
-		t.Fatal(err)
+		return dir, "", err
 	}
 	const constructor = "return delivery.NewClient(destination.Type, destination.AllowPrivateNetwork)"
 	if strings.Count(string(source), constructor) != 1 {
-		t.Fatal("notification constructor moved; review the fixture overlay boundary")
+		return dir, "", errors.New("notification constructor moved; review the fixture overlay boundary")
 	}
+	const clock = "Now:         func() time.Time { return time.Now().UTC() },"
+	if strings.Count(string(source), clock) != 1 {
+		return dir, "", errors.New("notification clock moved; review the fixture overlay boundary")
+	}
+	overridden := strings.Replace(string(source), constructor,
+		"return delivery.NewFixtureClient(destination.Type, destination.AllowPrivateNetwork)", 1)
+	overridden = strings.Replace(overridden, clock, "Now:         fixtureNotificationNow,", 1)
+	// The pre-POST creation-origin stamp reads the clock directly rather than
+	// through Now. It must be ordered against the cutoff that Now set earlier
+	// in the same run.
+	const originClock = "ObservedAt: time.Now().UTC(), LogicalSource: source"
+	if strings.Count(overridden, originClock) != 1 {
+		return dir, "", errors.New("notification origin clock moved; review the fixture overlay boundary")
+	}
+	overridden = strings.Replace(overridden, originClock, "ObservedAt: fixtureNotificationNow(), LogicalSource: source", 1)
 	override := filepath.Join(dir, "notification_runtime.go")
-	writeNotificationFixture(t, override, []byte(strings.Replace(string(source), constructor,
-		"return delivery.NewFixtureClient(destination.Type, destination.AllowPrivateNetwork)", 1)))
+	if err := os.WriteFile(override, []byte(overridden), 0o600); err != nil {
+		return dir, "", err
+	}
 	overlay := map[string]map[string]string{"Replace": {
 		runtimePath: override,
 		filepath.Join(root, "internal/cli/notification_fixture.go"):                   filepath.Join(root, "internal/cli/testdata/notification-binary/forge.go"),
 		filepath.Join(root, "internal/notification/delivery/notification_fixture.go"): filepath.Join(root, "internal/cli/testdata/notification-binary/delivery.go"),
+		filepath.Join(root, "internal/reconcile/notification_fixture.go"):             filepath.Join(root, "internal/cli/testdata/notification-binary/clock.go"),
 	}}
 	data, err := json.Marshal(overlay)
 	if err != nil {
-		t.Fatal(err)
+		return dir, "", err
 	}
 	overlayPath := filepath.Join(dir, "overlay.json")
-	writeNotificationFixture(t, overlayPath, data)
-	binary := filepath.Join(dir, "oiax.exe")
+	if err := os.WriteFile(overlayPath, data, 0o600); err != nil {
+		return dir, "", err
+	}
+	binary = filepath.Join(dir, "oiax.exe")
 	args := []string{"build", "-overlay", overlayPath, "-o", binary}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {
@@ -69,14 +128,12 @@ func buildNotificationBinary(t *testing.T) string {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", append(args, "./cmd/oiax")...)
+	cmd := exec.Command("go", append(args, "./cmd/oiax")...)
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build fixture CLI: %v\n%s", err, out)
+		return dir, "", fmt.Errorf("build fixture CLI: %v\n%s", err, out)
 	}
-	return binary
+	return dir, binary, nil
 }
 
 func writeNotificationFixture(t *testing.T, path string, data []byte) {
@@ -110,7 +167,13 @@ type notificationBinaryFixture struct {
 	// configRef overrides the pinned configuration commit every invocation is
 	// run against. Empty means oid — the commit the fixture graph was created
 	// at — which is what every test but the revision-recovery one wants.
-	configRef       string
+	configRef string
+	// clockFloor, when set, is the earliest time any later invocation's
+	// notification clock may read (see eventTime and launchFloor), as of the
+	// monotonic reading floorSetAt. Guarded by mu: the forge raises it when it
+	// stamps a creation.
+	clockFloor      time.Time
+	floorSetAt      time.Time
 	server          *httptest.Server
 	mu              sync.Mutex
 	seeds           []forgetest.LifecycleSeed
@@ -124,6 +187,14 @@ type notificationBinaryFixture struct {
 	failTarget      string
 	createdTargets  []string
 	lifecycleReads  int
+	// allowIssues lets the fixture forge create the durable backflow
+	// conflict issue (spec 002); every other test keeps issue writes an
+	// unexpected mutation.
+	allowIssues   bool
+	createdIssues []map[string]any
+	// extraEnv is appended to every invocation's environment; later entries
+	// win, so a test can set the CI host variables the defaults clear.
+	extraEnv []string
 }
 
 func newNotificationBinaryFixture(t *testing.T, binary, provider, transport string, extraDestinations ...string) *notificationBinaryFixture {
@@ -150,6 +221,16 @@ func newNotificationBinaryFixture(t *testing.T, binary, provider, transport stri
 	return f
 }
 
+// publish pushes local graph-branch changes to the fixture remote, which also
+// moves their refs/remotes/origin/* tracking refs. A test that commits or
+// moves a branch locally stands in for a change that landed on the forge, and
+// Oiax plans against the origin-tracking ref (#108), so the change must be
+// published before the next run can see it.
+func (f *notificationBinaryFixture) publish(branches ...string) {
+	f.t.Helper()
+	gittest.Run(f.t, f.dir, append([]string{"push", "-q", "--force", "origin"}, branches...)...)
+}
+
 func (f *notificationBinaryFixture) run(want int, args ...string) (string, string) {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -171,6 +252,10 @@ func (f *notificationBinaryFixture) run(want int, args ...string) (string, strin
 		"OIAX_FIXTURE_AUDIT=https://example.com/receiver/healthy-canary")
 	if f.missingEndpoint {
 		cmd.Env = append(cmd.Env, "OIAX_FIXTURE_ENDPOINT=")
+	}
+	cmd.Env = append(cmd.Env, f.extraEnv...)
+	if floor := f.launchFloor(); !floor.IsZero() {
+		cmd.Env = append(cmd.Env, "OIAX_FIXTURE_CLOCK_FLOOR="+floor.Format(time.RFC3339Nano))
 	}
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -213,20 +298,128 @@ func (f *notificationBinaryFixture) identity() notification.RepositoryIdentity {
 
 func (f *notificationBinaryFixture) ledger() *notification.LedgerV1 {
 	f.t.Helper()
-	ref := "refs/notes/oiax/notifications/v1/" + notification.GraphKey(f.identity(), "graph")
-	entries := strings.Fields(gittest.Run(f.t, f.remote, "ls-tree", "-r", ref))
-	if len(entries) != 4 {
-		f.t.Fatalf("unexpected notes tree: %v", entries)
-	}
-	data := gittest.Run(f.t, f.remote, "cat-file", "blob", entries[2])
+	l, data, err := f.readLedger()
 	if strings.Contains(data, "endpoint-canary") || strings.Contains(data, "fixture-forge-canary") || strings.Contains(data, "healthy-canary") {
 		f.t.Fatal("credential canary persisted in notes")
 	}
-	l, err := notificationstore.Decode(strings.NewReader(data))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	return l
+}
+
+// readLedger decodes the remote ledger without failing the test, because
+// launchFloor peeks at it before every invocation, including in the modes that
+// corrupt or delete it on purpose.
+func (f *notificationBinaryFixture) readLedger() (*notification.LedgerV1, string, error) {
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = f.remote, gittest.Env()
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	ref := "refs/notes/oiax/notifications/v1/" + notification.GraphKey(f.identity(), "graph")
+	tree, err := git("ls-tree", "-r", ref)
+	if err != nil {
+		return nil, "", fmt.Errorf("read notes tree: %w", err)
+	}
+	entries := strings.Fields(tree)
+	if len(entries) != 4 {
+		return nil, "", fmt.Errorf("unexpected notes tree: %v", entries)
+	}
+	data, err := git("cat-file", "blob", entries[2])
+	if err != nil {
+		return nil, "", fmt.Errorf("read notes blob: %w", err)
+	}
+	l, err := notificationstore.Decode(strings.NewReader(data))
+	return l, data, err
+}
+
+// ledgerWatermark is the latest subscription cutoff or scan bound the ledger
+// records: the times a later invocation's clock must not read below.
+func ledgerWatermark(l *notification.LedgerV1) time.Time {
+	var latest time.Time
+	later := func(t time.Time) {
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	for _, d := range l.Destinations {
+		for _, sub := range d.Subscriptions {
+			later(sub.Cutoff)
+		}
+	}
+	for _, scan := range l.Scans {
+		later(scan.From)
+		later(scan.Through)
+	}
+	return latest.UTC()
+}
+
+// currentFloorLocked is the floor carried forward to now on this process's
+// monotonic clock. Every reading a fixture binary took while floored is at most
+// its launch floor plus its own runtime, and that runtime is already behind
+// the elapsed time measured here. f.mu must be held.
+func (f *notificationBinaryFixture) currentFloorLocked() time.Time {
+	if f.clockFloor.IsZero() {
+		return time.Time{}
+	}
+	return f.clockFloor.Add(time.Since(f.floorSetAt))
+}
+
+// raiseFloorLocked moves the floor up to at, never down. f.mu must be held.
+func (f *notificationBinaryFixture) raiseFloorLocked(at time.Time) time.Time {
+	floor := f.currentFloorLocked()
+	if at.After(floor) {
+		floor = at
+	}
+	f.clockFloor, f.floorSetAt = floor, time.Now()
+	return floor
+}
+
+// launchFloor returns the floor for the next invocation, or zero when no test
+// has asked for one. Each fixture binary measures elapsed time from its own
+// start, so a single fixed floor would let a second run read earlier than the
+// first run's recorded scan bound while the wall clock is still behind. Observe
+// would then build an interval whose From is after its Through, and the store
+// rejects that. The floor therefore advances on this process's monotonic clock,
+// and it is raised past anything the ledger already records.
+func (f *notificationBinaryFixture) launchFloor() time.Time {
+	f.mu.Lock()
+	enabled := !f.clockFloor.IsZero()
+	f.mu.Unlock()
+	if !enabled {
+		return time.Time{}
+	}
+	var watermark time.Time
+	if l, _, err := f.readLedger(); err == nil {
+		watermark = ledgerWatermark(l).Add(time.Millisecond)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.raiseFloorLocked(watermark)
+}
+
+// eventTime returns the forge timestamp for an event the next invocation must
+// admit, and floors every later invocation's clock at it.
+//
+// The timestamp comes from this process's wall clock, but the fixture binary's
+// clock set the subscription cutoff and scan watermark it must not precede.
+// Both are the host's wall clock, so on a host whose wall clock gets stepped
+// backwards a plain time.Now() can land before them. The event is then dropped
+// as before-subscription-cutoff (#143). So the timestamp is never earlier than
+// the latest time the ledger records, and the floor keeps the next scan's upper
+// bound from falling behind it.
+func (f *notificationBinaryFixture) eventTime(l *notification.LedgerV1) time.Time {
+	at := time.Now().UTC()
+	if floor := ledgerWatermark(l).Add(time.Millisecond); at.Before(floor) {
+		at = floor
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// A floor already in force (a creation stamp, an earlier event) is never
+	// lowered.
+	return f.raiseFloorLocked(at)
 }
 
 func (f *notificationBinaryFixture) seed(id int, kind, state string, at time.Time, managed bool) forgetest.LifecycleSeed {
@@ -249,6 +442,13 @@ func (f *notificationBinaryFixture) messages() []notificationReceived {
 	return append([]notificationReceived(nil), f.received...)
 }
 
+// The identity the fixture forge reports for the token and records as the
+// author of every request it serves.
+const (
+	fixtureLogin      = "oiax-fixture[bot]"
+	fixtureIdentityID = "0a0a0a0a-1111-2222-3333-444444444444"
+)
+
 func (f *notificationBinaryFixture) pull(s forgetest.LifecycleSeed) map[string]any {
 	body := "Human-authored request"
 	if s.Managed {
@@ -267,13 +467,15 @@ func (f *notificationBinaryFixture) pull(s forgetest.LifecycleSeed) map[string]a
 		}
 		return map[string]any{"pullRequestId": s.ID, "status": status, "description": body,
 			"sourceRefName": "refs/heads/" + s.Source, "targetRefName": "refs/heads/" + s.Destination,
-			"creationDate": s.CreatedAt.Format(time.RFC3339Nano), "closedDate": s.MergedAt.Format(time.RFC3339Nano)}
+			"creationDate": s.CreatedAt.Format(time.RFC3339Nano), "closedDate": s.MergedAt.Format(time.RFC3339Nano),
+			"createdBy": map[string]string{"id": fixtureIdentityID}}
 	}
 	state := "closed"
 	if s.State == notification.LifecycleOpen {
 		state = "open"
 	}
 	pr := map[string]any{"number": s.ID, "state": state, "body": body, "created_at": s.CreatedAt.Format(time.RFC3339Nano),
+		"user": map[string]string{"login": fixtureLogin},
 		"head": map[string]any{"ref": s.Source, "sha": f.oid, "repo": map[string]string{"full_name": "example/repo"}},
 		"base": map[string]any{"ref": s.Destination, "sha": f.oid, "repo": map[string]string{"full_name": "example/repo"}}}
 	if s.State == notification.LifecycleMerged {
@@ -318,6 +520,28 @@ func (f *notificationBinaryFixture) serve(w http.ResponseWriter, r *http.Request
 		f.create(w, r, respond)
 		return
 	}
+	// The token-identity lookup (ADR 0020): every fixture request is authored
+	// by this identity, so the real provenance check runs and passes.
+	if r.URL.Path == "/graphql" && r.Method == http.MethodPost {
+		respond(map[string]any{"data": map[string]any{"viewer": map[string]string{"login": fixtureLogin}}})
+		return
+	}
+	if f.allowIssues && f.provider == "github" && r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/repos/example/repo/issues":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				f.t.Error(err)
+			}
+			f.createdIssues = append(f.createdIssues, payload)
+			w.WriteHeader(http.StatusCreated)
+			respond(map[string]any{"number": 77, "state": "open", "body": payload["body"]})
+			return
+		case "/repos/example/repo/issues/77/labels":
+			respond([]any{})
+			return
+		}
+	}
 	if r.URL.Path == "/project/_apis/wit/wiql" && r.Method == http.MethodPost {
 		respond(map[string]any{"workItems": []any{}}) // read-only artifact query
 		return
@@ -357,11 +581,11 @@ func (f *notificationBinaryFixture) serve(w http.ResponseWriter, r *http.Request
 	case r.URL.Path == "/repos/example/repo/issues":
 		respond([]any{})
 	case r.URL.Path == "/repos/example/repo":
-		respond(map[string]any{"id": 123, "full_name": "example/repo", "allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true})
+		respond(map[string]any{"id": 123, "full_name": "example/repo", "allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true, "has_issues": true})
 	case r.URL.Path == "/project/_apis/git/repositories/repo":
 		respond(map[string]any{"id": "repository-id", "name": "repo", "project": map[string]string{"id": "project-id"}})
 	case r.URL.Path == "/_apis/connectionData":
-		respond(map[string]string{"instanceId": "organization-id"})
+		respond(map[string]any{"instanceId": "organization-id", "authenticatedUser": map[string]string{"id": fixtureIdentityID}})
 	case r.URL.Path == "/project/_apis/policy/configurations":
 		respond(map[string]any{"value": []any{}})
 	case strings.HasPrefix(r.URL.Path, "/repos/example/repo/rules/branches/"):
@@ -447,7 +671,16 @@ func (f *notificationBinaryFixture) create(w http.ResponseWriter, r *http.Reques
 	f.createdTargets = append(f.createdTargets, target)
 	s := f.seed(100+len(f.createdTargets), "promotion", "open", time.Now().UTC(), true)
 	s.Source, s.Destination = source, target
-	s.CreatedAt = time.Now().UTC().Truncate(time.Second) // exercise coarse API timestamps
+	// A real forge stamps creation after the runner's pre-POST observation.
+	// This one uses the test's clock, which a backward wall-clock step can put
+	// behind that observation (#143), so it never stamps earlier than the
+	// origin evidence in the body, and later invocations are floored there.
+	created := time.Now().UTC()
+	if origin, ok := mk.ParseNotificationOrigin(body); ok && created.Before(origin.ObservedAt) {
+		created = origin.ObservedAt.UTC()
+	}
+	f.raiseFloorLocked(created)
+	s.CreatedAt = created.Truncate(time.Second) // exercise coarse API timestamps
 	f.seeds = append(f.seeds, s)
 	f.bodies[s.ID] = body
 	pr := f.pull(s)
@@ -486,7 +719,7 @@ func TestNotificationMergeBinary(t *testing.T) {
 				if len(initial.Deliveries) != 0 || len(f.messages()) != 0 {
 					t.Fatal("activation sent historical merge")
 				}
-				at := time.Now().UTC()
+				at := f.eventTime(initial)
 				promotion := f.seed(42, "promotion", "merged", at, true)
 				backflow := f.seed(43, "backflow", "merged", at, true)
 				promotion.CreatedAt, backflow.CreatedAt = at, at // short-lived requests between runs
@@ -542,6 +775,90 @@ func TestNotificationMergeBinary(t *testing.T) {
 	}
 }
 
+// TestFixtureClockNeverDecreases runs the overlay clock's own unit tests
+// (testdata/notification-binary/clock_test.go) deterministically. The clock
+// lives in testdata and compiles only through an overlay, so this overlays
+// clock.go and its tests into internal/reconcile, the package the binary
+// fixture compiles them into, and runs just those tests. It covers the
+// forward-then-backward wall reading from review on #153, where a floor
+// without a high-water mark returned 103.5 s and then 101.1 s.
+func TestFixtureClockNeverDecreases(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	overlay := map[string]map[string]string{"Replace": {
+		filepath.Join(root, "internal/reconcile/notification_fixture.go"):      filepath.Join(root, "internal/cli/testdata/notification-binary/clock.go"),
+		filepath.Join(root, "internal/reconcile/notification_fixture_test.go"): filepath.Join(root, "internal/cli/testdata/notification-binary/clock_test.go"),
+	}}
+	data, err := json.Marshal(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlayPath := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(overlayPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "test", "-overlay", overlayPath, "-count=1", "-run", "^TestFixtureClock", "./internal/reconcile/")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture clock tests failed: %v\n%s", err, out)
+	}
+}
+
+// TestNotificationFixtureClockFloor pins the fixture clock floor's two
+// guarantees while the wall clock stays behind it (a floor an hour ahead). The
+// floor advances on the test's monotonic clock between launches, and it is
+// raised past every scan bound and cutoff the ledger already records. Without
+// the second, the forced-low floor below hands the second invocation a clock
+// ten minutes before the first one's scan watermark. Observe would then build
+// an interval with From after Through, which the store rejects, and scanning
+// would stall.
+func TestNotificationFixtureClockFloor(t *testing.T) {
+	t.Parallel()
+	binary := buildNotificationBinary(t)
+	f := newNotificationBinaryFixture(t, binary, "github", "webhook")
+
+	start := time.Now().UTC().Add(time.Hour)
+	f.mu.Lock()
+	f.raiseFloorLocked(start)
+	f.mu.Unlock()
+	first := f.launchFloor()
+	time.Sleep(20 * time.Millisecond)
+	if second := f.launchFloor(); second.Sub(first) < 20*time.Millisecond {
+		t.Fatalf("floor did not advance with elapsed time: %s then %s", first, second)
+	}
+
+	f.run(0, "reconcile")
+	before := f.ledger()
+	for kind, scan := range before.Scans {
+		if !scan.Through.After(start) {
+			t.Fatalf("%s scan ignored the floor: through %s, floor %s", kind, scan.Through, start)
+		}
+	}
+	if len(before.Scans) != 2 {
+		t.Fatalf("activation run recorded scans %v", before.Scans)
+	}
+
+	// Stand in for a floor that fell behind: an anchor that ran slow, or a
+	// floor set before a run that read further ahead than it.
+	f.mu.Lock()
+	f.clockFloor, f.floorSetAt = ledgerWatermark(before).Add(-10*time.Minute), time.Now()
+	f.mu.Unlock()
+	f.run(0, "reconcile")
+	after := f.ledger()
+	for kind, prev := range before.Scans {
+		next, ok := after.Scans[kind]
+		if !ok || !next.Complete || next.From.Before(prev.Through) || !next.Through.After(prev.Through) {
+			t.Fatalf("%s scan did not progress from %+v: %+v", kind, prev, next)
+		}
+	}
+}
+
 func notificationCorePlan(t *testing.T, document string) string {
 	t.Helper()
 	var value map[string]json.RawMessage
@@ -561,7 +878,7 @@ func checkNotificationCoreExit(t *testing.T, binary, provider string, coreExit i
 	f := newNotificationBinaryFixture(t, binary, provider, "webhook",
 		"      - {name: audit, type: webhook, endpointEnv: OIAX_FIXTURE_AUDIT}\n")
 	f.run(0, "reconcile")
-	f.setSeeds(f.seed(42, "promotion", "merged", time.Now().UTC(), true))
+	f.setSeeds(f.seed(42, "promotion", "merged", f.eventTime(f.ledger()), true))
 	f.mu.Lock()
 	f.failDelivery = true
 	if coreExit == 1 {
@@ -579,6 +896,7 @@ func checkNotificationCoreExit(t *testing.T, binary, provider string, coreExit i
 		writeNotificationFixture(t, filepath.Join(f.dir, "app.txt"), []byte("new content\n"))
 		gittest.Run(t, f.dir, "add", "app.txt")
 		gittest.Run(t, f.dir, "commit", "-qm", "branch change")
+		f.publish(branch)
 	}
 	before := gittest.Run(t, f.remote, "for-each-ref", "refs/notes/")
 	planJSON, _ := f.run(planExit, "plan", "--detailed-exitcode")
