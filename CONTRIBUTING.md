@@ -74,7 +74,11 @@ go -C tools tool task verify-generated  # generated CLI reference is current
 ```
 
 Run `go -C tools tool task --list` for everything else. Go version and
-tool pins live in `.tool-versions` and `go.mod`.
+tool pins live in `.tool-versions` and `go.mod`; use Go 1.27.5 or newer for
+source builds.
+The `lint` task builds its configured tools from source with the repository
+toolchain, so prefer it over a prebuilt local linter that may embed a stale
+Go standard library.
 
 Linux is the supported automation platform. CI runs `test-cover` (including
 Git-backed CLI/reconcile scenarios) and `test-race` there. macOS and Windows
@@ -125,3 +129,9 @@ Significant, hard-to-reverse decisions get an ADR under `docs/adr/`
 
 User-visible behavior changes update user-facing docs in the same PR;
 architectural changes update `docs/architecture.md` or add an ADR.
+
+Release-impacting changes must follow the [version-skew and migration
+review](RELEASE.md#version-skew-and-migration-review) policy. Use a `migrate:`
+summary when an operator must take action. For breaking changes, add a
+`BREAKING CHANGE:` footer with the affected versions and surfaces, ordered
+migration and verification steps, and rollback or recovery guidance.

@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	mk "github.com/skaphos/oiax/v2/internal/forge/marker"
 	"github.com/skaphos/oiax/v2/internal/gittest"
@@ -27,6 +26,7 @@ func TestNotificationCreationBinary(t *testing.T) {
 				writeNotificationFixture(t, filepath.Join(f.dir, "app.txt"), []byte("feature\n"))
 				gittest.Run(t, f.dir, "add", "app.txt")
 				gittest.Run(t, f.dir, "commit", "-qm", "new feature")
+				f.publish("dev")
 				f.mu.Lock()
 				f.failTarget = "stage" // actual partial progress on the first edge
 				f.failMetadata = mode == "metadata-failure" || mode == "recovery"
@@ -75,6 +75,7 @@ func TestNotificationCreationBinary(t *testing.T) {
 				writeNotificationFixture(t, filepath.Join(f.dir, "app.txt"), []byte("feature v2\n"))
 				gittest.Run(t, f.dir, "add", "app.txt")
 				gittest.Run(t, f.dir, "commit", "-qm", "source advancement")
+				f.publish("dev")
 				f.run(1, "reconcile")
 				f.mu.Lock()
 				afterOrigin, valid := mk.ParseNotificationOrigin(f.bodies[101])
@@ -83,14 +84,16 @@ func TestNotificationCreationBinary(t *testing.T) {
 					t.Fatal("baseline update changed creation provenance or receipts")
 				}
 				// Fixture-owned merge after the original create is a second event.
+				merged := f.eventTime(f.ledger())
 				f.mu.Lock()
 				f.seeds[0].State = notification.LifecycleMerged
-				f.seeds[0].MergedAt = time.Now().UTC()
+				f.seeds[0].MergedAt = merged
 				f.mu.Unlock()
 				// Sync both targets so no new core request is needed after merge.
 				head := gittest.Run(t, f.dir, "rev-parse", "dev")
 				gittest.Run(t, f.dir, "update-ref", "refs/heads/test", head)
 				gittest.Run(t, f.dir, "update-ref", "refs/heads/stage", head)
+				f.publish("test", "stage")
 				f.run(0, "reconcile")
 				if len(f.messages()) != 2 {
 					t.Fatal("creation and merge did not remain separate events")

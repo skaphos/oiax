@@ -19,21 +19,27 @@ pin changes, Linux support boundary, and optional notification rollout.
 
 ### From source
 
-Requires **Go 1.27 or newer**:
+Use **Go 1.27.5 or newer** to include the December 2026 security fixes:
 
 ```bash
 go install github.com/skaphos/oiax/v2/cmd/oiax@latest
 ```
 
-This builds the CLI from `main` and drops the `oiax` binary in
+This builds the latest published v2 release and drops the `oiax` binary in
 `$(go env GOPATH)/bin`. Make sure that directory is on your `PATH`.
+
+Use this source install with Go 1.27.5 or newer until a patched release is
+published. The v2.1.2 Linux amd64 artifact was built with Go 1.27.4; inspect
+an installed binary with `go version -m "$(command -v oiax)"` before using it
+in automation.
 
 The `/v2` is required: Go resolves a module released at v2 or later only when
 its path carries the major version. It also dates the route. v2.0.0 was
 published before the module path was corrected
 ([ADR 0017](../adr/0017-go-module-major-version-suffix.md)), so the proxy
 cannot serve it, and `go install` reaches 2.x only from the first release cut
-afterwards. For exactly 2.0.0, use a prebuilt archive instead.
+afterwards. For exactly 2.0.0, use a prebuilt archive instead; later releases
+can be installed this way.
 
 Confirm it runs:
 
@@ -186,8 +192,14 @@ resolve the repository. Locally:
 
 ```bash
 export GITHUB_TOKEN=ghp_...          # a token with repo access
+git fetch origin                     # Oiax reads branches from origin/<branch>
 oiax plan
 ```
+
+Oiax reads each branch from its origin-tracking ref (`origin/<branch>`),
+which is what the forge holds and what `reconcile` acts on. Fetch first:
+unpushed local commits and stale local branches are ignored. A branch
+with no origin-tracking ref falls back to its local head.
 
 Typical output when work is pending:
 

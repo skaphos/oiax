@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.2.0](https://github.com/skaphos/oiax/compare/v2.1.2...v2.2.0) (2026-12-12)
+
+
+### Features
+
+* backflow conflict guidance on the failing run (spec 002) ([#160](https://github.com/skaphos/oiax/issues/160)) ([e90255d](https://github.com/skaphos/oiax/commit/e90255da5c596076d920c2f665507d1a67ab0cda))
+
+
+### Bug Fixes
+
+* **deps:** bump Go to 1.27.5 and update dependencies for the December 2026 security release ([#161](https://github.com/skaphos/oiax/issues/161)) ([9a67802](https://github.com/skaphos/oiax/commit/9a6780299511349bb8fe6bdd3069386f600bad06))
+* **forge:** require author provenance to recognize a managed request ([#159](https://github.com/skaphos/oiax/issues/159)) ([fe3f6fa](https://github.com/skaphos/oiax/commit/fe3f6faa88cf17ac53ef6df5e71fcce7137c5a06))
+* **release:** check every CHANGELOG entry in the published release notes ([#157](https://github.com/skaphos/oiax/issues/157)) ([da3a52b](https://github.com/skaphos/oiax/commit/da3a52b7f829477d6d47b39dff58377f40d03a36))
+* **release:** publish the CHANGELOG notes and verify each published release ([#145](https://github.com/skaphos/oiax/issues/145)) ([d774e90](https://github.com/skaphos/oiax/commit/d774e90613ac4f103ab47a03355fe7a7eb40ea48))
+
+## [2.1.2](https://github.com/skaphos/oiax/compare/v2.1.1...v2.1.2) (2026-11-22)
+
+
+### Bug Fixes
+
+* **backflow:** recognize a provenance line followed by Signed-off-by or other trailers ([#141](https://github.com/skaphos/oiax/issues/141)) ([fbf779c](https://github.com/skaphos/oiax/commit/fbf779ca0038b0c2214207d41fc500bb521299e2))
+* **deps:** build with Go 1.27.4 for GO-2026-6859 ([#134](https://github.com/skaphos/oiax/issues/134)) ([3fa7530](https://github.com/skaphos/oiax/commit/3fa7530ed6a67dc6e6af91332ef6495775589dc2))
+* **git:** plan against the fetched origin tip instead of a stale checked-out head ([#127](https://github.com/skaphos/oiax/issues/127)) ([02ba2f6](https://github.com/skaphos/oiax/commit/02ba2f69dd92d9e8df3e0a467e99eadc5d1ce8ad))
+* **security:** tighten workflow tokens and refuse the IPv6 metadata address ([#136](https://github.com/skaphos/oiax/issues/136)) ([9058207](https://github.com/skaphos/oiax/commit/9058207c81687c1a700b732f393dd037e7c24e45))
+
 ## [2.1.1](https://github.com/skaphos/oiax/compare/v2.1.0...v2.1.1) (2026-11-06)
 
 

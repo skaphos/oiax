@@ -1,39 +1,28 @@
 <!--
 SYNC IMPACT REPORT — Oiax Constitution
 ======================================
-Version change: 1.0.0 → 2.0.0
-Bump rationale: explicit expansion of Principle XI's permitted mutation boundary
-to refs/notes/oiax/, authorized by Shawn Stratton on 2026-09-04 and recorded in
-ADR 0015. This redefines a binding permission, so the repository's MAJOR rule
-applies. This is not a software release or configuration API version change.
+Version change — 2.0.0 → 2.1.0
+Bump rationale — a new Oiax-specific adjacent minor rolling upgrade policy is
+binding governance, so the repository's MINOR rule applies. This is not a
+software release or configuration API version change.
 
-Derived from: skaphos-resources/standards/constitution.md v1.1.0 (ratified
-2026-07-23). Upstream-derived Principles I–IX are unchanged. The amendment is
-limited to Oiax-specific Principle XI, retaining bounded effects and Git durability.
+Derived from skaphos-resources/standards/constitution.md v1.1.0, ratified
+2026-07-23. Upstream-derived Principles I–IX and Oiax-specific Principles X–XII
+are unchanged. The amendment adds only the rolling upgrade policy and does not
+weaken Principle XII.
 
-Modified principles:
-  - XI. Bounded Blast Radius (Oiax-specific) — same title; permit
-    refs/heads/oiax/ and refs/notes/oiax/, with expected-tip, append-only notes
-    updates, no notes deletion/rewind, and unchanged long-lived-branch protection.
-Added sections: none.
-Removed sections: none.
+Modified principles — none.
+Added sections — Adjacent Minor Rolling Upgrade Policy (Oiax-specific).
+Removed sections — none.
 
-SCOPED DERIVATION — Principle IV remains scoped to Oiax's Git/forge substrates;
+SCOPED DERIVATION — Principle IV remains scoped to Oiax's Git and forge substrates.
 Oiax has no Kubernetes dependency. This amendment does not change that derivation.
 
-Dependent artifacts:
-  ✅ .specify/templates/plan-template.md — version and XI gate updated.
-  ✅ .specify/templates/spec-template.md — reviewed; no namespace rule to change.
-  ✅ .specify/templates/tasks-template.md — reviewed; test/phase rules unchanged.
-  ✅ AGENTS.md, CONTRIBUTING.md, docs/architecture.md — owned ref families and
-     append-only notes restriction synchronized.
-  ✅ README.md — no conflicting namespace rule.
-  ✅ Codex command files — none installed in this checkout's .agents/.codex;
-     the separate integration PR is not changed by this amendment.
-  ✅ docs/adr/0015-oiax-owned-notes-namespace.md — maintainer decision recorded;
-     ADR 0004 only gains a partial-supersession status/link, decision body retained.
-  ✅ specs/001-promotion-notifications/ — C1/T001 authority evidence recorded;
-     proposed ADR 0014 updated without accepting its broader design.
+Dependent artifacts — AGENTS.md, CONTRIBUTING.md, RELEASE.md,
+docs/reference/version-skew.md, ADR 0023, and `.specify/templates/plan-template.md`
+carry the operational policy for constitution v2.1.0. Plan reviews MUST apply
+this section alongside the existing Principle XII gate and the adjacent-minor
+check. Earlier plans MUST be reviewed against the same gates.
 
 Follow-up TODOs — known compliance gaps in this repository, recorded here rather
 than weakening the principles they violate. Each needs its own change:
@@ -236,6 +225,37 @@ parsing unless a documented major version removes it.
 verbatim into repositories we do not control. Breaking those silently is breaking
 someone's production promotion path.*
 
+## Adjacent Minor Rolling Upgrade Policy (Oiax-specific)
+
+Every release MUST preserve core branch promotion and backflow when the candidate
+and the latest patch of the immediately previous minor use the same compatible
+pinned configuration. The first minor of a new major MUST also work with the latest
+patch of the final minor in the previous major. Patch releases MUST NOT advance the
+window. Release evidence MUST exercise the candidate and that previous-minor patch.
+It MUST retain every Principle XII contract and strict validation.
+
+Deploy readers before enabling new writers. The candidate MUST read compatible state
+and configuration written by both versions. New defaults, configuration, and durable
+state writes MUST NOT strand workflows still running the older minor. Delay new
+writes until every participant can interpret them. Optional behavior MAY degrade only
+when both versions recognize it as optional. Degradation MUST be safe and MUST emit a
+warning.
+
+Configuration and safety-critical state MUST reject unknown fields, versions, states,
+and metadata. They MUST NOT use permissive fallbacks. JSON plan readers MUST continue
+to accept additive fields under Principle XII. Mixed notification ledger writers MUST
+NOT run when they cannot jointly preserve the ledger contract.
+
+Any breaking change or change to this policy MUST ship with a prominent notice, an
+ordered migration, rollback or forward-recovery instructions, and evidence from both
+supported versions. Activation MUST remain staged until that evidence proves every
+participant compatible. A change to the skew model MUST supersede
+[ADR 0023](../../docs/adr/0023-one-minor-version-skew.md) in a new ADR.
+
+*Rationale — branch-per-environment workflows upgrade at different times. A bounded,
+tested skew window preserves promotion and backflow without weakening validation or
+creating unsound concurrent writers.*
+
 ## Engineering Constraints
 
 These bind the *how*. The referenced Skaphos standards are normative; this section
@@ -320,4 +340,4 @@ alternative, or (b) a proposed amendment. Silent divergence is not an option.
 Known unmet requirements are recorded as follow-up TODOs in the Sync Impact
 Report above rather than by softening the requirement.
 
-**Version**: 2.0.0 | **Ratified**: 2026-07-26 | **Last Amended**: 2026-09-04
+**Version**: 2.1.0 | **Ratified**: 2026-07-26 | **Last Amended**: 2026-12-30
