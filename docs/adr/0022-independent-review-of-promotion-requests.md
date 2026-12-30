@@ -2,122 +2,225 @@
 
 - Status: proposed
 - Date: 2026-11-06
+- Revision: 2026-12-30
 - Decider: Oiax repository maintainer
-- Scope: approval evidence on managed promotion requests; issue #113
+- Scope: approval evidence on managed promotion requests, issue #113
 
 ## Context
 
 Organizations use Oiax under SOX change management, where the person who
-authored a change must not be the person who approves its release.
-[ADR 0011](0011-templatable-request-text.md) made the promotion request the
-auditable change record and left approval in the forge.
+authored a change must not approve its release. [ADR 0011](0011-templatable-request-text.md)
+made the promotion request the auditable change record and left approval in the
+forge.
 
 That split has a gap. Oiax opens the request, so the forge sees a bot as its
-author. The request's head is the live source branch, so it carries commits from
-many people, and any of them can approve it. A forge's protection against
-self-approval looks at the request's creator or its last pusher:
+author. The live source branch can contain changes from many people, any of whom
+can approve the request. GitHub and Azure DevOps settings can exclude the request
+creator or a recent pusher, but neither setting expresses the required control
+over every person who originated the promoted changes.
 
-- GitHub blocks the request author, and "require approval of the most recent
-  reviewable push" blocks the last pusher.
-- Azure DevOps can discount the creator's vote and the most recent pusher's vote.
-
-Neither forge can state the rule the control needs: nobody who authored a change
-in this request may approve it. Oiax is the component that knows which commits a
-request moves, so it can compute that set.
+A required check is target-branch policy, not edge policy. A result attached only
+to a commit can also be reused accidentally when one head SHA appears in several
+requests. A green result can remain visible after an approval or access change,
+including while its writer is unavailable. The design must solve those limits
+before this proposal can be accepted.
 
 ## Options considered
 
-- Add `Co-authored-by` trailers: Oiax creates no commits on a promotion request's
-  head, so there is nowhere to write them. Trailers would also be metadata only;
-  no evidence was found that either forge blocks a co-author from approving.
-- Rely on last-pusher settings and CODEOWNERS: needs no code and remains good
-  practice, but covers one person, or trusts a group whose members may have
-  authored the change.
-- Assign the request to a contributor so the forge blocks them: a request has one
-  author, and Oiax would need that person's credential.
-- Publish a required status check computed by Oiax: expresses the rule on both
-  forges and leaves enforcement with the forge, at the cost of new capability and
-  a new position for Oiax in the merge path.
+- Rely on last-pusher settings and CODEOWNERS. This remains useful but excludes
+  too few originators.
+- Assign each request to one contributor. A request has one creator and Oiax
+  would need that person's credential.
+- Publish a required result and trust its last observed state. This expresses the
+  rule but leaves stale success and shared-SHA ambiguity in the merge path.
+- Publish request-bound evidence and require independent merge-time enforcement.
+  This adds infrastructure but can fail closed across state changes and outages.
 
 ## Decision
 
-Publish an opt-in, per-edge status check on promotion requests, working name
-`oiax/independent-review`. The forge enforces it as a required check. Oiax still
-never approves or merges; it reports whether the evidence meets the rule.
+Propose the fourth option as an opt-in capability with working check name
+`oiax/independent-review`. Oiax would evaluate and publish evidence. A trusted
+deployment-owned enforcement component outside Oiax would revalidate the control
+at merge time. Oiax would not approve or merge requests, edit repository policy,
+or change protection settings.
 
-**Originators** are the people who authored the changes in the request's
-unpromoted commits: the forge-recorded author of the request that landed each
-commit, the commit's author, and any `Co-authored-by` identity. Forge records are
-the anchor, because git author fields and trailers are self-declared. Self-declared
-data can therefore add to the set and can never remove anyone from it. A person who
-only merged a change is not an originator on that basis.
+### Supported topology
 
-**Eligible approvers** are people with an approval at the current head who are not
-originators and who either hold write access or belong to the edge's named approver
-group. Bot approvals never count. The check passes when the configured number of
-eligible approvals exists.
+The operator would opt in a protected target branch and every configured
+promotion edge entering that target. Edge-by-edge activation on the same target
+would be rejected. Activation would also require proof that every request class
+allowed to merge into the target is covered and that a result is isolated to one
+exact request, head, base, policy revision, and evidence revision.
 
-**The approver group widens who may review. It does not waive independence.** It
-exists so a change can still be approved when every engineer with write access
-contributed, by letting people such as release managers count without repository
-write access. A group member who is an originator is not eligible. If no eligible
-person exists, the request stays blocked, because that is the control working.
+The initial supported shape would allow only managed promotion requests into the
+protected target, with all inbound promotion edges governed. A target accepting
+unmanaged requests or backflow requests would be unsupported until the provider
+integration can enforce those request classes without Oiax writing success for
+them. Fanout, multiple requests sharing a head SHA, and any provider policy that
+can satisfy one request with another request's result would be rejected unless
+tests prove unique result isolation. Oiax would never publish blanket success for
+unmanaged or backflow requests and would never edit them.
 
-**The check fails closed.** A commit that cannot be attributed to a forge identity,
-an unreadable group, or a forge error yields a failing result, never a pass.
+### Change origin and landing proof
 
-**Results bind to a head.** An approval counts only for the head it was given on,
-and a head change invalidates the previous result. Where a forge does not bind a
-vote to a commit, the guide must require its reset-votes-on-push policy.
+For each unpromoted commit, provider lookup would produce candidates only.
+[GitHub commit-associated pull requests](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit)
+and the Azure DevOps
+[pull request query](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-query/get?view=azure-devops-rest-7.1),
+including commit and `lastMergeCommit` matches, would not establish provenance by
+themselves.
 
-**Each result change leaves a durable record** on the request: head, originators,
-approvals counted and the path each qualified by, and the result. A result that used
-the approver group says so.
+Evaluation would verify one unique completed landing request in the same
+repository with the expected target and a provable relationship to the commit.
+GitHub proof would require merged state, the expected base, and a verified
+`merge_commit_sha`. Azure proof would require completed status, the expected
+target, and a verified `lastMergeCommit`.
 
-The feature covers promotion requests only. Backflow requests return changes to
-lower branches and stay out of scope.
+For an ordinary merge, attribution would verify the merge parents and the landed
+commit range. For squash, it would use the landing request's complete original
+commit list. For rebase, it would verify the ordered mapping from every original
+commit to the rewritten landed sequence. Titles, similar patches, and branch
+names would never substitute for landing proof. Evaluation would collect the
+landing request author, original commit authors, and co-authors. If the landing
+request is itself an Oiax-managed promotion request, attribution would recurse
+through its verified upstream landing requests until the original changes are
+reached. Cycles, incomplete history, ambiguous candidates, unverifiable rewrites,
+and direct pushes would fail closed. A person who only merged the request would
+not become an originator on that basis.
+
+### Canonical people and eligible approvals
+
+The deployment owner would maintain a trusted directory that maps one person to
+provider-scoped immutable identities. Entries would use GitHub numeric user IDs,
+Azure identity GUIDs, and only aliases whose ownership has been verified. Git
+names and email addresses would be attribution inputs, not canonical identities.
+The same person would count once across aliases. Unknown identities, conflicting
+mappings, or an alias mapped to more than one person would fail evaluation. Bots
+and service identities would be excluded from eligible approvals.
+
+An eligible approver would have an approval proven current for the exact head,
+would not be an originator, and would have repository write access or direct
+membership in the configured approver group. The proposed stable
+`approverGroup` syntax would be
+`github:team:<organization-id>/<team-id>` for immutable numeric GitHub IDs and
+`azure:group:<identity-guid>` for an Azure group identity GUID. Display names,
+slugs, and nested-group membership would not qualify. Evaluation would use a
+fresh direct-membership snapshot. Rename would not change identity. Deletion,
+removal, an unreadable group, a provider mismatch, or duplicate or conflicting
+directory records would fail closed.
+
+`requiredApprovals` would be a required positive integer. A passing result would
+need at least that many distinct eligible humans after canonical identity
+deduplication. An approver group would only broaden eligibility and would never
+waive independence, freshness, or the configured count. An approval would count
+only for the current provider head or iteration. Activation would require a
+verified vote-reset-on-push policy where the provider does not bind votes to that
+revision. A provider configuration without either guarantee would be unsupported.
+
+### Merge-time enforcement and invalidation
+
+A published success would be advisory until the external enforcer independently
+revalidated it under a cryptographic or provider-authenticated binding to the
+exact request, head, base, policy revision, and evidence revision. Immediately
+before merge, the enforcer would obtain authoritative fresh reads for approvals,
+approval dismissal, repository write rights, group membership, person mappings,
+base and head revisions, and active policy. Events would trigger prompt
+reevaluation but would never be authoritative.
+
+Approval revocation, dismissed reviews, loss of write rights, group removal,
+identity-directory changes, base movement, head movement, policy changes, and
+evidence replacement would invalidate success. The enforcer would prevent a race
+between final validation and merge with a non-bypassable provider policy gate on
+every normal merge path. A compare-and-set on a SHA alone would be insufficient
+because approval and authorization can change without moving the SHA. The
+deployment would have to prove atomicity for all invalidating state, including
+revocations, through live disposable-provider tests before claiming support. No
+deployment is presumed to meet this requirement. An outage, changed binding,
+stale green result, or post-validation race would block merge even when the
+visible check remained green. A provider or topology without proven merge-time
+enforcement would be unsupported.
+
+### Audit evidence
+
+Every attempted evaluation would append an authenticated, tamper-evident,
+write-once record to an external operator-managed audit store. The record would
+bind the request, head, base, policy, inputs, canonical originators, counted
+approvals, group and access qualification, result, predecessor, and writer
+identity. Retention would cover the period approved by the SOX control owner.
+
+Writers would use an ordered sequence with compare-and-set and an idempotency key.
+Concurrent duplicate evaluations would converge on one record. A stale write,
+sequence gap, authentication failure, or unavailable evidence store would
+prevent a passing result. Before success, the request would receive a unique,
+durable receipt reference that resolves to the accepted record. This proposal
+grants no new Git notes authority and does not use `refs/notes/oiax/` for review
+evidence.
+
+### Compatibility and rollout
+
+Configuration and provider contracts would be additive and versioned. The
+capability would default off. Following [ADR 0023](0023-one-minor-version-skew.md),
+deployments would first roll out readers that recognize the new behavior without
+exposing new syntax to older readers. They would then deploy writers and the
+external enforcer before enabling one fully supported target. A safe rollback to
+the prior version would be demonstrated before any incompatible syntax, evidence,
+or policy activation. Mixed versions would not activate the control. An older
+participant would skip the disabled feature safely. It would never read new
+syntax or publish a compatibility success.
 
 ## Consequences
 
-- Positive: the rule is enforced on both forges rather than asserted, and each
-  promotion carries reviewable evidence of who was excluded and why.
-- Positive: the approval boundary holds. Oiax's posture of never approving or
-  merging is unchanged, and an edge that does not opt in behaves as it does today.
-- Negative: this is the first time a misbehaving or unavailable Oiax can block a
-  merge. Failing closed means an outage stops promotions on opted-in edges.
-- Negative: small teams may deadlock until they staff an approver group, and a
-  long-lived promotion with many contributors shrinks the eligible set further.
-- Negative: identity mapping becomes load-bearing. Commits with unlinked emails
-  will fail the check until someone resolves them.
-- Negative: new forge capability on both providers, wider token scopes (reading
-  reviews and group membership, writing statuses), and a new evaluation trigger.
-- Neutral: `engine.Commit` carries only a SHA and subject today and must gain
-  author data, and the config contract gains an additive field.
+- Independent review could be enforced against original contributors across
+  rewritten history rather than only the request creator or recent pusher.
+- The merge boundary would remain closed when Oiax, the enforcer, a provider, or
+  the audit store is unavailable.
+- The supported topology would initially be narrow. Repositories that accept
+  unmanaged or backflow requests into the same target could not opt in.
+- Identity mapping, recursive provenance, fresh authorization reads, and external
+  audit storage would become load-bearing operational responsibilities.
+- Oiax's boundary would remain unchanged. It would create and observe its managed
+  requests and publish evidence, but would not approve, merge, or mutate policy.
+- The control would not make a repository SOX compliant. Bypass monitoring,
+  credential protection, access review, retention approval, and control-owner
+  review would remain organizational duties.
 
-### Limits of the control
+## Acceptance requirements
 
-This check is one part of a control and does not make a repository SOX compliant.
-It cannot stop a repository administrator from bypassing branch protection or
-removing the required check. Anyone able to post the status with Oiax's credential
-can forge a result, so on GitHub the required check should be pinned to its expected
-source. A person can also ask someone else to approve a change they wrote under
-another identity. Bypass monitoring and access reviews stay with the organization,
-and the control design needs review by whoever owns SOX evidence before anyone
-relies on it.
+Before this ADR can be accepted, provider owners and the SOX control owner must
+review the design and recorded test evidence. Contract tests may use faithful
+provider doubles. Atomic merge enforcement and every invalidation race must be
+tested in live disposable GitHub and Azure DevOps repositories before either
+provider is described as supported. Until those runs exist, this ADR makes no
+claim of live-provider verification.
 
-## Open questions
+Required cases include all of the following.
 
-These must be resolved before this ADR is accepted:
+- Merge, squash, and rebase landings resolve one unique original contributor set.
+- Ambiguous associated requests, direct pushes, missing history, recursive
+  provenance gaps, unknown identities, and conflicting aliases fail closed.
+- Group rename preserves identity, while deletion, direct-member removal, nested
+  membership alone, and unreadable membership fail closed.
+- The configured positive approval count uses distinct canonical humans. Group
+  membership only broadens eligibility, and stale votes cannot survive a push.
+- Approval revocation, write-access loss, mapping changes, base or head movement,
+  and policy revision invalidate success.
+- A stale green result cannot merge while the Oiax writer or external enforcer is
+  unavailable.
+- A state change between validation and merge is rejected by the binding or
+  compare-and-set mechanism.
+- Fanout and shared-head requests cannot consume each other's results. Providers
+  without unique request isolation reject the topology.
+- Unmanaged and backflow requests receive no Oiax success and remain untouched.
+- Concurrent evaluation deduplicates one ordered audit record. Stale writes,
+  audit outage, and missing receipt persistence prevent success.
+- Adjacent-minor mixed-version rollout remains disabled until every reader,
+  writer, and enforcer supports the contract, and rollback is proven before new
+  syntax reaches any older reader.
 
-- Evidence retention: is a record on the request durable enough for the audit
-  period, or does it also need an append-only store such as an Oiax notes ref?
-  Extending that namespace needs its own decision (ADR 0015).
-- Azure DevOps trigger: a vote may not be able to start a pipeline directly, so
-  evaluation may need a service hook or a schedule. Needs testing.
-- Attribution exceptions: how to handle commits that can never map to a person,
-  such as old history or bot commits, without creating a way to bypass the check.
-- Reviewer count: whether one eligible approval is the default, or the count should
-  be mandatory configuration.
-- Last-pusher behavior: who GitHub treats as the pusher after a web-UI merge into
-  the source branch. Needs testing before the guides recommend the setting
-  alongside this check.
+## Links
+
+- [ADR 0011](0011-templatable-request-text.md)
+- [ADR 0015](0015-oiax-owned-notes-namespace.md)
+- [ADR 0023](0023-one-minor-version-skew.md)
+- [GitHub rules for protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+- [Azure DevOps branch policies](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops)
